@@ -39,8 +39,12 @@ function select(filter: Filter, fitMap = true): void {
 }
 
 const learnLink = document.querySelector<HTMLAnchorElement>('#learn-link')!;
-// The section opens in the language being read, even when it was chosen by ?lang= and never saved
-const syncLearnLink = (): void => learnLink.setAttribute('href', `/learn/?lang=${state.lang}`);
+const galleryLink = document.querySelector<HTMLAnchorElement>('#gallery-link')!;
+// The sections open in the language being read, even when it was chosen by ?lang= and never saved
+const syncLearnLink = (): void => {
+  learnLink.setAttribute('href', `/learn/?lang=${state.lang}`);
+  galleryLink.setAttribute('href', `/gallery/?lang=${state.lang}`);
+};
 
 function setLang(lang: Lang): void {
   if (lang === state.lang) return;

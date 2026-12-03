@@ -127,6 +127,39 @@ language: `?lang=`, then the language saved on the site, then the browser's. Cho
 header also sets the site language. The language handling is shared with the section page
 (`src/learn/page-lang.ts`), so a new material page can use `startPageLang` the same way.
 
+## Photo gallery
+
+The page `/gallery/` ("Photo gallery" / "Galleria fotografica", linked from the home page) shows the albums that
+have photos, newest first; `/gallery/#<album>` opens an album and `/gallery/#<album>/<photo>` one of its photos full
+screen. A played game whose match has `"album"` in `src/data/matches.json` shows a photo icon under its score.
+
+The gallery is managed in the admin area only: **Add photos** (to a new or an existing album, optionally linked to a
+played game), **Edit album** (title, date, game, order, cover, removing photos) and **Delete album**. The admin page
+resizes every photo in the browser to a JPEG of at most 1600 px and a 480 px thumbnail, which leaves out the camera
+metadata (location included). It sends the files one by one, then publishes the whole batch in one commit; the site
+updates about a minute later. Uploads go at one file per second to stay within GitHub's limits on new content (about
+3–4 minutes for 100 photos); if GitHub still asks to slow down, the admin page says how long to wait, and pressing
+Save again sends only the files that are missing.
+
+- Albums: `src/data/gallery.json` (one photo per line). An album id is `<date>-<slug of the title>` and never changes.
+- Files: `public/photos/<album>/<photo>.jpg` and `<photo>.thumb.jpg`. A photo id is the start of the git id of its
+  file, so an address always holds the same picture and is cached for a year (`public/_headers`).
+- Tests in `tests/gallery.test.ts` check that every photo has both files, that no other file lies under
+  `public/photos`, that each file is a JPEG of the recorded size without Exif, and that linked games exist and are
+  played. A failing test stops the build, as for the schedule.
+
+### Removing a photo for good
+
+Deleting a photo or an album in the admin area takes it off the site, but the repository is public: the picture
+stays in the git history and in older Pages deployments. To remove it completely:
+
+1. Delete it in the admin area and wait for the site to update.
+2. Rewrite the history without its files (with [git filter-repo](https://github.com/newren/git-filter-repo)):
+   `git filter-repo --invert-paths --path public/photos/<album>/<photo>.jpg --path public/photos/<album>/<photo>.thumb.jpg`,
+   then force-push `main`. Do it when nobody uses the admin area: its next save starts from the new history.
+3. In Workers & Pages → fdm-basket → Deployments, delete the older deployments that still contain the picture.
+4. If the picture must also disappear from GitHub's caches, ask GitHub Support to remove cached views.
+
 ## Develop
 
 ```bash
@@ -159,8 +192,9 @@ Rollback: Workers & Pages → fdm-basket → Deployments → pick an older deplo
 ## Admin area
 
 `/api/admin/*` is a Pages Function (`functions/api/admin/[[path]].ts`) that lets the owner change
-scores, videos, statistics, standings and postponements. Every change is one commit to `main` made
-through the GitHub GraphQL API; Pages then rebuilds the site. `public/_routes.json` limits Functions
+scores, videos, statistics, standings, postponements and the photo gallery. Every change is one commit to `main` made
+through the GitHub GraphQL API (gallery changes through the Git Data REST API, from files stored one by one beforehand);
+Pages then rebuilds the site. `public/_routes.json` limits Functions
 to `/api/admin/*`, so the public site stays static.
 
 A Cloudflare Access application protects `fdm-basket.pages.dev/admin` and `/api/admin`. The Function
@@ -176,7 +210,7 @@ Pages → Settings → Variables and Secrets, **Production** only (values set by
 | `ACCESS_AUD` | variable | Audience (AUD) tag of the Access application |
 | `ADMIN_EMAILS` | variable | comma-separated e-mails allowed to change data |
 | `GITHUB_REPO` | variable | `owner/name` of this repository |
-| `GITHUB_TOKEN` | secret | fine-grained token for this repository only, Contents: read and write |
+| `GITHUB_TOKEN` | secret | fine-grained token for this repository only, Contents: read and write (also used for the Git Data API that stores gallery photos) |
 
 Without all of them the API answers 503 and changes nothing. To rotate `GITHUB_TOKEN`: create a new
 fine-grained token with the same scope, replace the secret in Production, redeploy the latest

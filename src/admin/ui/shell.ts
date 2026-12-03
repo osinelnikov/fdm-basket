@@ -174,8 +174,9 @@ export class ActionDialog {
     this.done = d.querySelector('.cp-done')!;
 
     d.addEventListener('click', (e) => {
-      // A save in progress, e.g. a long upload, keeps the dialog open so its outcome is seen.
-      if (!this.busy && e.target instanceof Element && e.target.closest('[data-close]')) d.close();
+      // A save in progress, e.g. a long upload, keeps the dialog open so its outcome is seen; once it is saved, the
+      // dialog closes at once, while the data is still reloading.
+      if ((!this.busy || !this.done.hidden) && e.target instanceof Element && e.target.closest('[data-close]')) d.close();
     });
     // Escape closes the dialog, except while a change is being saved.
     d.addEventListener('cancel', (e) => {

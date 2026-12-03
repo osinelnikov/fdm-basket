@@ -1,5 +1,6 @@
-import { ALBUM_ID, MAX_DISPLAY_SIDE, PHOTO_ID, photoUrl } from '../gallery/paths.ts';
-import type { BoxScore, Gallery, Match, MonthTheme, ShotLine, StatLine, Standings, Team, TeamBox, TeamId, Venue, VenueId } from './types.ts';
+import { readJpeg } from '../gallery/jpeg.ts';
+import { ALBUM_ID, MAX_DISPLAY_SIDE, MAX_THUMB_SIDE, PHOTO_ID, photoUrl } from '../gallery/paths.ts';
+import type { BoxScore, Gallery, GalleryPhoto, Match, MonthTheme, ShotLine, StatLine, Standings, Team, TeamBox, TeamId, Venue, VenueId } from './types.ts';
 
 /**
  * Data rules shared by the tests and by whatever writes the data files.
@@ -401,5 +402,29 @@ export function validateGallery(gallery: Gallery, ctx: GalleryContext): string[]
     else linked.set(m.album, m.game);
   }
 
+  return out;
+}
+
+/**
+ * Checks the two published files of a photo: both are JPEG files without Exif (which may hold the camera position),
+ * the display file has the size the gallery records, and the thumbnail is no larger than MAX_THUMB_SIDE.
+ */
+export function validatePhotoFiles(album: string, photo: GalleryPhoto, display: Uint8Array, thumb: Uint8Array): string[] {
+  const out: string[] = [];
+  const files = [
+    { path: photoUrl(album, photo.id, 'display'), info: readJpeg(display) },
+    { path: photoUrl(album, photo.id, 'thumb'), info: readJpeg(thumb) },
+  ];
+  for (const { path, info } of files) {
+    if (!info) out.push(`${path}: not a readable JPEG file`);
+    else if (info.exif) out.push(`${path}: carries Exif data`);
+  }
+  const [shown, small] = files.map((f) => f.info);
+  if (shown && (shown.width !== photo.w || shown.height !== photo.h)) {
+    out.push(`${files[0].path}: size ${shown.width}×${shown.height} differs from the recorded ${photo.w}×${photo.h}`);
+  }
+  if (small && Math.max(small.width, small.height) > MAX_THUMB_SIDE) {
+    out.push(`${files[1].path}: size ${small.width}×${small.height} is larger than ${MAX_THUMB_SIDE} pixels`);
+  }
   return out;
 }

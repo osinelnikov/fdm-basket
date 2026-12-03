@@ -66,6 +66,8 @@ export interface Messages {
   statsPdf: (game: number) => string;
   /** Label of the statistics icon that opens the box score of a played game. */
   openBoxScore: (game: number) => string;
+  /** Label of the photo icon of a game with a gallery album. */
+  openAlbum: (game: number) => string;
   boxScoreTitle: (game: number) => string;
   boxClose: string;
   boxLoading: string;
@@ -126,6 +128,26 @@ export interface Messages {
   learnLinkText: string;
   /** Accessible label of the language tags on a material card. */
   learnLangsLabel: string;
+  /** Title and meta description of the photo gallery (/gallery/). */
+  galleryTitle: string;
+  galleryMetaDescription: string;
+  galleryHeading: string;
+  galleryIntro: string;
+  /** Link from an album back to the list of albums. */
+  galleryAll: string;
+  /** Shown while no album has photos. */
+  galleryEmpty: string;
+  /** Shown when the address names an album that does not exist. */
+  galleryNotFound: string;
+  galleryPhotoCount: (n: number) => string;
+  /** Alternative text of a photo: album title, place in the album and number of photos. */
+  galleryPhotoAlt: (title: string, index: number, count: number) => string;
+  galleryPrev: string;
+  galleryNext: string;
+  galleryClose: string;
+  /** Block on the home page that leads to the gallery. */
+  galleryLink: string;
+  galleryLinkText: string;
   crestAltLogo: (team: string) => string;
   crestAltArms: (team: string, town: string) => string;
   gcalTitle: (home: string, away: string) => string;

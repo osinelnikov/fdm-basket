@@ -1,7 +1,7 @@
 import { serializeGallery, serializeMatches, serializeStandings } from '../data/serialize.ts';
 import type { BoxScore, Gallery, Match, Standings } from '../data/types.ts';
 import { isPhotoUrl } from '../gallery/paths.ts';
-import { VersionConflictError, type ChangeSet, type DataStore, type PhotoFile, type Snapshot } from './datastore.ts';
+import { RateLimitedError, VersionConflictError, type ChangeSet, type DataStore, type PhotoFile, type Snapshot } from './datastore.ts';
 
 /**
  * Keeps the published data in the GitHub repository the site is built from: every save is one commit
@@ -126,6 +126,27 @@ const textToBase64 = (text: string) => bytesToBase64(new TextEncoder().encode(te
 
 /** The text of a box score file, as written by the statistics reader. */
 export const serializeBoxScore = (box: BoxScore): string => JSON.stringify(box, null, 2) + '\n';
+
+/** Whole seconds in a header, e.g. retry-after: 30; undefined when absent or not a number of seconds. */
+function headerSeconds(response: Response, name: string): number | undefined {
+  const value = response.headers.get(name)?.trim();
+  return value && /^\d+$/.test(value) ? Number(value) : undefined;
+}
+
+/**
+ * GitHub's refusal of a request for being one of too many (its primary or secondary rate limit), or undefined for
+ * any other answer. GitHub refuses with 429, or with 403 whose message names a rate limit or whose
+ * x-ratelimit-remaining is 0; `limited` marks a refusal recognised otherwise. The wait is retry-after when given,
+ * else the time until x-ratelimit-reset once nothing remains, else a minute as GitHub advises.
+ */
+function rateLimit(response: Response, reason: string, what: string, limited = false): RateLimitedError | undefined {
+  const exhausted = response.headers.get('x-ratelimit-remaining')?.trim() === '0';
+  if (!limited && response.status !== 429 && !(response.status === 403 && (exhausted || /rate limit/i.test(reason)))) return undefined;
+  const reset = exhausted ? headerSeconds(response, 'x-ratelimit-reset') : undefined;
+  const wait = Math.max(1, headerSeconds(response, 'retry-after') ?? (reset === undefined ? 60 : Math.ceil(reset - Date.now() / 1000)));
+  // Nothing GitHub wrote goes into the message, so it cannot carry the token.
+  return new RateLimitedError(wait, `GitHub: HTTP ${response.status} on ${what}, asked to slow down for ${wait} s`);
+}
 
 function blobText(node: BlobNode | null | undefined, path: string): string {
   if (!node) throw new Error(`GitHub: ${path} is missing`);
@@ -331,6 +352,9 @@ export class GitHubDataStore implements DataStore {
     if (!response.ok) {
       const specific = conflict?.(response.status, text);
       if (specific) throw specific;
+      const route = `${method} ${path.split('/').slice(0, 2).join('/')}`;
+      const limited = rateLimit(response, text, route);
+      if (limited) throw limited;
       let reason = '';
       try {
         const message = (JSON.parse(text) as { message?: unknown }).message;
@@ -338,7 +362,7 @@ export class GitHubDataStore implements DataStore {
       } catch {
         // Not JSON: the status alone is reported.
       }
-      throw new Error(this.redact(`GitHub: HTTP ${response.status} on ${method} ${path.split('/').slice(0, 2).join('/')}${reason}`));
+      throw new Error(this.redact(`GitHub: HTTP ${response.status} on ${route}${reason}`));
     }
     try {
       return JSON.parse(text) as T;
@@ -365,7 +389,7 @@ export class GitHubDataStore implements DataStore {
       throw new Error(`GitHub: request failed (${error instanceof Error ? error.name : 'unknown error'})`);
     }
 
-    let payload: { data?: T | null; errors?: GraphQLError[] } | undefined;
+    let payload: { data?: T | null; errors?: GraphQLError[]; message?: unknown } | undefined;
     try {
       payload = (await response.json()) as typeof payload;
     } catch {
@@ -378,6 +402,10 @@ export class GitHubDataStore implements DataStore {
     if (errors.some((e) => e.type === 'STALE_DATA' || /expected branch to point to/i.test(e.message ?? ''))) {
       throw new VersionConflictError();
     }
+    // A refusal for too many requests comes as an HTTP status with a message, or as a RATE_LIMITED error.
+    const reason = `${typeof payload?.message === 'string' ? payload.message : ''}${describeErrors(errors)}`;
+    const limited = rateLimit(response, reason, 'GraphQL', errors.some((e) => e.type === 'RATE_LIMITED'));
+    if (limited) throw limited;
     if (!response.ok) throw new Error(this.redact(`GitHub: HTTP ${response.status}${describeErrors(errors)}`));
     if (errors.length > 0) throw new Error(this.redact(`GitHub: GraphQL error${describeErrors(errors)}`));
     if (!payload?.data) throw new Error(`GitHub: response without data (HTTP ${response.status})`);

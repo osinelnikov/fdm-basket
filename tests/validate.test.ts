@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MONTH_THEMES, TEAMS, VENUES } from '../src/data/fixtures.ts';
 import { BOX_SCORES, MATCHES, STANDINGS, STATS_PATHS } from './fixtures/data.ts';
 import type { Gallery, Match, Standings, TeamId, VenueId } from '../src/data/types.ts';
-import { validateBoxScore, validateGallery, validateMatches, validateStandings, type DataContext } from '../src/data/validate.ts';
+import { validateBoxScore, validateGallery, validateMatches, validatePhotoFiles, validateStandings, type DataContext } from '../src/data/validate.ts';
 
 const ctx: DataContext = {
   today: '2026-11-12',
@@ -257,5 +257,44 @@ describe('validateGallery', () => {
     expect(validateGallery(gallery(), unknown)).toEqual(['game 306: album "2026-10-21-nowhere" does not exist']);
     const twice = { ...valid, matches: matchesWith(306, (m, all) => { m.album = DERBY; all.find((x) => x.game === 309)!.album = DERBY; }) };
     expect(validateGallery(gallery(), twice)).toEqual([`album ${DERBY}: linked to games 306 and 309, at most one is allowed`]);
+  });
+});
+
+describe('validatePhotoFiles', () => {
+  const ALBUM = '2026-10-21-perignano';
+  const PHOTO = { id: 'aaaaaaaaaa', w: 1600, h: 1067 };
+  const DISPLAY = `/photos/${ALBUM}/aaaaaaaaaa.jpg`;
+  const THUMB = `/photos/${ALBUM}/aaaaaaaaaa.thumb.jpg`;
+
+  /** The header of a JPEG of that size, optionally with an Exif segment, followed by a stub of image data. */
+  function jpeg(width: number, height: number, { exif = false } = {}): Uint8Array {
+    const app1 = exif ? [0xff, 0xe1, 0x00, 0x08, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00] : [];
+    const sof = [0xff, 0xc0, 0x00, 0x0b, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x01, 0x01, 0x11, 0x00];
+    return new Uint8Array([0xff, 0xd8, ...app1, ...sof, 0xff, 0xda, 0x00, 0x02, 0x11, 0x22, 0xff, 0xd9]);
+  }
+  const NOT_JPEG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  it('accepts a display file of the recorded size and a thumbnail of at most 480 pixels, both without Exif', () => {
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1067), jpeg(480, 320))).toEqual([]);
+    expect(validatePhotoFiles(ALBUM, { ...PHOTO, w: 1067, h: 1600 }, jpeg(1067, 1600), jpeg(320, 480))).toEqual([]);
+  });
+
+  it('rejects a file that is not a readable JPEG', () => {
+    expect(validatePhotoFiles(ALBUM, PHOTO, NOT_JPEG, jpeg(480, 320))).toEqual([`${DISPLAY}: not a readable JPEG file`]);
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1067), NOT_JPEG)).toEqual([`${THUMB}: not a readable JPEG file`]);
+  });
+
+  it('rejects a display file whose size differs from the recorded one', () => {
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1066), jpeg(480, 320))).toEqual([`${DISPLAY}: size 1600×1066 differs from the recorded 1600×1067`]);
+  });
+
+  it('rejects Exif in either file', () => {
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1067, { exif: true }), jpeg(480, 320))).toEqual([`${DISPLAY}: carries Exif data`]);
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1067), jpeg(480, 320, { exif: true }))).toEqual([`${THUMB}: carries Exif data`]);
+  });
+
+  it('rejects a thumbnail larger than 480 pixels on its longer side', () => {
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1067), jpeg(481, 320))).toEqual([`${THUMB}: size 481×320 is larger than 480 pixels`]);
+    expect(validatePhotoFiles(ALBUM, PHOTO, jpeg(1600, 1067), jpeg(320, 481))).toEqual([`${THUMB}: size 320×481 is larger than 480 pixels`]);
   });
 });

@@ -3,7 +3,8 @@ import { MAX_BODY_BYTES as SERVER_MAX_BODY_BYTES } from '../functions/_lib/handl
 import { BOX_SCORES, MATCHES } from './fixtures/data.ts';
 import type { BoxScore } from '../src/data/types.ts';
 import { normalizeVideo } from '../src/admin/commands.ts';
-import { MAX_BODY_BYTES, MAX_PDF_BYTES, bodySize, isAdminState, readOutcome, safeCommitUrl, toBase64 } from '../src/admin/api.ts';
+import { MAX_BODY_BYTES, MAX_PDF_BYTES, bodySize, isAdminState, readOutcome, safeCommitUrl, toBase64, type ApiOutcome } from '../src/admin/api.ts';
+import { MIN_UPLOAD_INTERVAL_MS, uploadPhotos, type PhotoToUpload } from '../src/admin/upload.ts';
 import { MAX_PHOTO_BYTES } from '../src/gallery/paths.ts';
 import { decodeDraft, encodeDraft } from '../src/admin/draft.ts';
 import {
@@ -64,6 +65,21 @@ describe('answers of the admin API', () => {
     expect(json(400, { error: 'invalid request: game: missing' })).toMatchObject({ kind: 'error', message: expect.stringContaining('game: missing') });
     expect(json(502, { error: 'storage error' })).toMatchObject({ kind: 'error', message: expect.stringContaining('nothing was changed') });
     expect(json(503, { error: 'the admin area is not configured' })).toMatchObject({ kind: 'error', message: expect.stringContaining('not configured') });
+  });
+
+  it('tells how long to wait when GitHub asks to slow down', () => {
+    const slowDown = (retryAfter?: unknown) => json(429, { error: 'GitHub asks to slow down', retryAfter });
+    expect(slowDown(42)).toEqual({
+      kind: 'error',
+      status: 429,
+      message: 'GitHub asks to slow down. Wait about 42 seconds, then press Save again; photos already uploaded will not be sent again.',
+    });
+    expect(slowDown(1)).toMatchObject({ message: expect.stringContaining('Wait about 1 second,') });
+    expect(slowDown(60)).toMatchObject({ message: expect.stringContaining('Wait about 1 minute,') });
+    expect(slowDown(61)).toMatchObject({ message: expect.stringContaining('Wait about 2 minutes,') });
+    expect(slowDown()).toMatchObject({ message: expect.stringContaining('Wait about 1 minute,') });
+    expect(slowDown('soon')).toMatchObject({ message: expect.stringContaining('Wait about 1 minute,') });
+    expect(readOutcome({ type: 'basic', status: 429, contentType: 'text/html' }, 'Too many requests')).toMatchObject({ kind: 'error', status: 429, message: expect.stringContaining('Wait about 1 minute,') });
   });
 
   it('shows only GitHub links as the commit link', () => {
@@ -256,5 +272,102 @@ describe('preview of gallery changes', () => {
       { label: 'Album', before: 'Derby (3 photos)', after: NONE },
       { label: 'Game', before: gameLabel(derby), after: NONE },
     ]);
+  });
+});
+
+describe('uploading photos', () => {
+  /** A photo whose files are one byte each: n for the display file, n + 100 for the thumbnail. */
+  const photo = (n: number): PhotoToUpload => ({
+    name: `p${n}.jpg`,
+    display: new Uint8Array([n]),
+    thumb: new Uint8Array([n + 100]),
+    displaySha: `sha-${n}`,
+    thumbSha: `sha-${n + 100}`,
+    w: 1600,
+    h: 1067,
+  });
+  const blob = (byte: number) => byte.toString(16).padStart(2, '0').repeat(20);
+  const stored = (byte: number): ApiOutcome<{ blob: string }> => ({ kind: 'ok', body: { blob: blob(byte) } });
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  /** Records the uploads, the waits and the progress; every upload succeeds unless `answer` says otherwise. */
+  function harness(answer: (byte: number) => ApiOutcome<{ blob: string }> = stored) {
+    const events: string[] = [];
+    const progress: string[] = [];
+    const deps = {
+      upload: async (bytes: Uint8Array) => {
+        events.push(`upload ${bytes[0]}`);
+        return answer(bytes[0]);
+      },
+      wait: async (ms: number) => {
+        events.push(`wait ${ms}`);
+      },
+      progress: (text: string) => progress.push(text),
+      stored: new Map<string, string>(),
+    };
+    return { events, progress, deps };
+  }
+
+  it('sends every file in order and publishes the ids the store answered', async () => {
+    const { events, progress, deps } = harness();
+    expect(await uploadPhotos([photo(1), photo(2)], deps)).toEqual({
+      kind: 'ok',
+      payload: { photos: [{ display: blob(1), thumb: blob(101), w: 1600, h: 1067 }, { display: blob(2), thumb: blob(102), w: 1600, h: 1067 }] },
+    });
+    expect(events.filter((e) => e.startsWith('upload'))).toEqual(['upload 1', 'upload 101', 'upload 2', 'upload 102']);
+    expect(progress).toEqual(['Uploading photo 1 of 2…', 'Uploading photo 2 of 2…', 'Publishing…']);
+  });
+
+  it('starts one file at a time, the next only once a second has passed since the previous one started', async () => {
+    const { events, deps } = harness();
+    const pauses: (() => void)[] = [];
+    deps.wait = (ms: number) => {
+      events.push(`wait ${ms}`);
+      return new Promise<void>((resolve) => pauses.push(resolve));
+    };
+    let finished = false;
+    const run = uploadPhotos([photo(1), photo(2)], deps).then((outcome) => {
+      finished = true;
+      return outcome;
+    });
+    await flush();
+    expect(events).toEqual([`wait ${MIN_UPLOAD_INTERVAL_MS}`, 'upload 1']);
+    pauses[0]();
+    await flush();
+    expect(events).toEqual([`wait ${MIN_UPLOAD_INTERVAL_MS}`, 'upload 1', `wait ${MIN_UPLOAD_INTERVAL_MS}`, 'upload 101']);
+    pauses[1]();
+    await flush();
+    expect(events.slice(4)).toEqual([`wait ${MIN_UPLOAD_INTERVAL_MS}`, 'upload 2']);
+    expect(finished).toBe(false);
+    pauses[2]();
+    await flush();
+    // The pause after the last file is not waited for.
+    expect(events.slice(6)).toEqual([`wait ${MIN_UPLOAD_INTERVAL_MS}`, 'upload 102']);
+    expect(finished).toBe(true);
+    expect((await run).kind).toBe('ok');
+    expect(MIN_UPLOAD_INTERVAL_MS).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('stops at the first file that cannot be stored, and sends only the missing files when tried again', async () => {
+    const first = harness((byte) => (byte === 2 ? { kind: 'error', status: 429, message: 'GitHub asks to slow down.' } : stored(byte)));
+    expect(await uploadPhotos([photo(1), photo(2), photo(3)], first.deps)).toEqual({ kind: 'error', message: 'Photo p2.jpg could not be uploaded. GitHub asks to slow down.' });
+    expect(first.events.filter((e) => e.startsWith('upload'))).toEqual(['upload 1', 'upload 101', 'upload 2']);
+    expect([...first.deps.stored]).toEqual([['sha-1', blob(1)], ['sha-101', blob(101)]]);
+
+    const again = harness();
+    again.deps.stored = first.deps.stored;
+    const outcome = await uploadPhotos([photo(1), photo(2), photo(3)], again.deps);
+    expect(again.events.filter((e) => e.startsWith('upload'))).toEqual(['upload 2', 'upload 102', 'upload 3', 'upload 103']);
+    expect(again.events.filter((e) => e.startsWith('wait'))).toHaveLength(4);
+    expect(outcome).toMatchObject({ kind: 'ok', payload: { photos: [{ display: blob(1), thumb: blob(101) }, { display: blob(2), thumb: blob(102) }, { display: blob(3), thumb: blob(103) }] } });
+  });
+
+  it('stops at an expired session and at refused content', async () => {
+    const expired = harness(() => ({ kind: 'expired' }));
+    expect(await uploadPhotos([photo(1), photo(2)], expired.deps)).toEqual({ kind: 'expired' });
+    expect(expired.events.filter((e) => e.startsWith('upload'))).toEqual(['upload 1']);
+    const refused = harness(() => ({ kind: 'violations', status: 422, violations: ['a', 'b'] }));
+    expect(await uploadPhotos([photo(1)], refused.deps)).toEqual({ kind: 'error', message: 'Photo p1.jpg could not be uploaded. a; b' });
+    expect(refused.progress).not.toContain('Publishing…');
   });
 });

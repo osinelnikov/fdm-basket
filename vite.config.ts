@@ -143,6 +143,7 @@ export default defineConfig({
         admin: fromRoot('./admin/index.html'),
         learn: fromRoot('./learn/index.html'),
         zoneTactics: fromRoot('./learn/zone-tactics/index.html'),
+        gallery: fromRoot('./gallery/index.html'),
       },
     },
   },

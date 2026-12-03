@@ -158,7 +158,7 @@ describe('startPageLang', () => {
 // placeholders of the markup never flash in the viewer's language
 describe('first paint', () => {
   const read = (path: string) => readFileSync(join(import.meta.dirname, '..', path), 'utf8');
-  const PAGES = ['index.html', 'learn/index.html', 'learn/zone-tactics/index.html'];
+  const PAGES = ['index.html', 'learn/index.html', 'learn/zone-tactics/index.html', 'gallery/index.html'];
 
   it.each(PAGES)('%s asks the browser to wait for its script before the first paint', (page) => {
     const scripts = [...read(page).matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);
@@ -285,7 +285,7 @@ describe('learning materials text', () => {
 });
 
 // The pages that must keep to the Content-Security-Policy: no inline scripts or event handlers
-const cspPages = (): string[] => ['index.html', 'admin/index.html', ...learnPages()];
+const cspPages = (): string[] => ['index.html', 'admin/index.html', 'gallery/index.html', ...learnPages()];
 
 // Sources of script-src in public/_headers, e.g. ["'self'", 'https://static.cloudflareinsights.com']
 function scriptSources(): string[] {
@@ -333,13 +333,17 @@ describe('learning pages content security policy', () => {
     expect(found.length, found.join('; ')).toBe(0);
   });
 
-  it('builds no inline event-handler attributes inside learn scripts', () => {
-    const files = readdirSync(join(ROOT, 'src/learn')).filter((name) => name.endsWith('.ts'));
+  it.each(['src/learn', 'src/gallery'])('builds no inline event-handler attributes inside the scripts of %s', (dir) => {
+    const files = readdirSync(join(ROOT, dir)).filter((name) => name.endsWith('.ts'));
     expect(files.length).toBeGreaterThan(0);
     const found = files.flatMap((name) =>
-      [...readText(`src/learn/${name}`).matchAll(/\son[a-z]+=\s*(["'`\\]|\$\{)/gi)].map((m) => `src/learn/${name}: ${m[0]}`),
+      [...readText(`${dir}/${name}`).matchAll(/\son[a-z]+=\s*(["'`\\]|\$\{)/gi)].map((m) => `${dir}/${name}: ${m[0]}`),
     );
     expect(found).toEqual([]);
+  });
+
+  it('builds the gallery page as a Vite input', () => {
+    expect(buildInputs()).toContain(resolve(ROOT, 'gallery/index.html'));
   });
 });
 

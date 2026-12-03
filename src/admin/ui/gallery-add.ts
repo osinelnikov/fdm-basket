@@ -6,21 +6,23 @@ import { MAX_PHOTOS_PER_ADD } from '../commands.ts';
 import { mediaGames } from '../eligible.ts';
 import { gitBlobSha } from '../git-sha.ts';
 import { albumLabel, albumsNewestFirst, galleryAddChanges } from '../preview.ts';
+import { uploadPhotos } from '../upload.ts';
 import { preparePhoto, type PreparedPhoto } from './photos.ts';
-import { gameOptions, type ActionSpec, type Plan, type UploadOutcome } from './shell.ts';
+import { gameOptions, type ActionSpec, type Plan } from './shell.ts';
 
 /** One chosen file on its way to the gallery. */
 interface Item {
   name: string;
   status: 'reading' | 'ready' | 'duplicate' | 'failed';
   photo?: PreparedPhoto;
+  /** Git ids of the content of its display file and thumbnail. */
+  shas?: { display: string; thumb: string };
   /** Photo id the server will give it, from the content of its display file. */
   id?: string;
   error?: string;
 }
 
-/** Files sent at the same time. */
-const PARALLEL_UPLOADS = 3;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const STATUS: Record<Item['status'], string> = {
   reading: 'preparing…',
@@ -40,6 +42,8 @@ export function galleryAddAction(): ActionSpec {
 
   /** Photo ids already in the chosen album. */
   let albumPhotos = new Set<string>();
+  /** Ids of the files already stored, by the git id of their content; kept while the page is open, so Save again sends only what is missing. */
+  const stored = new Map<string, string>();
 
   /** Marks a photo found twice, in the album or in the choice, so that only its first copy is added. */
   function markDuplicates() {
@@ -80,8 +84,11 @@ export function galleryAddAction(): ActionSpec {
       try {
         const photo = await preparePhoto(files[i]);
         if (mine !== token) return;
+        const [display, thumb] = await Promise.all([gitBlobSha(photo.display), gitBlobSha(photo.thumb)]);
+        if (mine !== token) return;
         item.photo = photo;
-        item.id = photoIdOf(await gitBlobSha(photo.display));
+        item.shas = { display, thumb };
+        item.id = photoIdOf(display);
         item.status = 'ready';
       } catch (error) {
         if (mine !== token) return;
@@ -93,38 +100,6 @@ export function galleryAddAction(): ActionSpec {
       renderList();
       changed();
     }
-  }
-
-  /** Sends the display file and thumbnail of every photo, a few at a time, in the order chosen. */
-  async function upload(ready: Item[], progress: (text: string) => void): Promise<UploadOutcome> {
-    const photos: Record<string, unknown>[] = new Array(ready.length);
-    let next = 0;
-    let done = 0;
-    let stop: UploadOutcome | undefined;
-    progress(`Uploading photo 1 of ${ready.length}…`);
-    const worker = async () => {
-      while (!stop && next < ready.length) {
-        const index = next++;
-        const { name, photo } = ready[index];
-        const ids: string[] = [];
-        for (const bytes of [photo!.display, photo!.thumb]) {
-          const outcome = await uploadBlob(bytes);
-          if (outcome.kind === 'ok') {
-            ids.push(outcome.body.blob);
-            continue;
-          }
-          stop ??= outcome.kind === 'expired' ? { kind: 'expired' } : { kind: 'error', message: `Photo ${name} could not be uploaded. ${outcome.kind === 'error' ? outcome.message : outcome.violations.join('; ')}` };
-          return;
-        }
-        photos[index] = { display: ids[0], thumb: ids[1], w: photo!.w, h: photo!.h };
-        done++;
-        if (!stop) progress(`Uploaded ${done} of ${ready.length} photos…`);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(PARALLEL_UPLOADS, ready.length) }, worker));
-    if (stop) return stop;
-    progress('Publishing…');
-    return { kind: 'ok', payload: { photos } };
   }
 
   function syncAlbum(state: Parameters<ActionSpec['plan']>[0]) {
@@ -202,7 +177,8 @@ export function galleryAddAction(): ActionSpec {
       if (reading > 0 || ready.length === 0) return plan;
 
       plan.payload = () => (album ? { album: album.id } : { newAlbum: { title, date, ...(game ? { game: game.game } : {}) } });
-      plan.upload = (progress) => upload(ready, progress);
+      const photos = () => ready.map(({ name, photo, shas }) => ({ name, display: photo!.display, thumb: photo!.thumb, displaySha: shas!.display, thumbSha: shas!.thumb, w: photo!.w, h: photo!.h }));
+      plan.upload = (progress) => uploadPhotos(photos(), { upload: uploadBlob, wait: sleep, progress, stored });
       return plan;
     },
   };

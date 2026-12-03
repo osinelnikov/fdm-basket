@@ -11,7 +11,7 @@ import {
   unpostpone,
   type CommandResult,
 } from '../../src/admin/commands.ts';
-import type { DataStore, Snapshot } from '../../src/admin/datastore.ts';
+import { RateLimitedError, type DataStore, type Snapshot } from '../../src/admin/datastore.ts';
 import { runCommand } from '../../src/admin/run.ts';
 import {
   InputError,
@@ -133,6 +133,12 @@ function logFailure(error: unknown) {
   console.error(`admin: storage error - ${text.slice(0, 500)}`);
 }
 
+/** GitHub refused a request for being one of too many: the page is told how many seconds to wait before trying again. */
+function slowDown(error: RateLimitedError): Response {
+  console.warn(`admin: GitHub asks to slow down, retry after ${error.retryAfter} s`);
+  return json(429, { error: 'GitHub asks to slow down', retryAfter: error.retryAfter }, { 'Retry-After': String(error.retryAfter) });
+}
+
 async function state(identity: Identity, deps: HandlerDeps): Promise<Response> {
   let snapshot: Snapshot;
   try {
@@ -169,6 +175,7 @@ async function blob(request: Request, deps: HandlerDeps): Promise<Response> {
   try {
     return json(200, { blob: await deps.store.putBlob(data) });
   } catch (error) {
+    if (error instanceof RateLimitedError) return slowDown(error);
     logFailure(error);
     return failure(502, 'storage error');
   }
@@ -205,6 +212,8 @@ async function command(name: string, request: Request, deps: HandlerDeps): Promi
         return failure(409, 'the data changed meanwhile; reload and try again');
     }
   } catch (error) {
+    // runCommand retries only a conflict: a refusal for too many requests reaches here at once.
+    if (error instanceof RateLimitedError) return slowDown(error);
     logFailure(error);
     return failure(502, 'storage error');
   }

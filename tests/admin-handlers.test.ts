@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BOX_SCORES as SNAPSHOT_BOX_SCORES, MATCHES, PDF_URL, STANDINGS, STATS_PATHS } from './fixtures/data.ts';
 import type { BoxScore, Match } from '../src/data/types.ts';
-import type { Snapshot } from '../src/admin/datastore.ts';
+import { RateLimitedError, type Snapshot } from '../src/admin/datastore.ts';
 import { serializeBoxScore } from '../src/admin/github-datastore.ts';
 import { MemoryDataStore } from '../src/admin/memory-datastore.ts';
 import { MAX_BODY_BYTES, handleAdminRequest, romeToday } from '../functions/_lib/handlers.ts';
@@ -304,7 +304,8 @@ describe('gallery', () => {
     expect(s.photo(`/photos/2026-11-01-derby/${id}.jpg`)).toEqual(new Uint8Array(jpeg(1000, 1)));
     expect((await find(s, 306)).album).toBe('2026-11-01-derby');
 
-    const edited = await call(s, post('gallery-edit', { album: '2026-11-01-derby', title: 'Derby', date: '2026-11-01', game: null, order: [], remove: [id] }));
+    const was = { title: 'Derby', date: '2026-11-01', game: 306 };
+    const edited = await call(s, post('gallery-edit', { album: '2026-11-01-derby', was, title: 'Derby', date: '2026-11-01', game: null, order: [], remove: [id] }));
     expect(edited.body).toMatchObject({ saved: true });
     expect((await s.load()).photoFiles).toEqual([]);
     expect(await find(s, 306)).not.toHaveProperty('album');
@@ -330,6 +331,39 @@ describe('gallery', () => {
     expect((await s.load()).gallery.albums).toHaveLength(1);
   });
 
+  it('gives the album a new id when an album with the same id is published between loading and saving', async () => {
+    const s = store();
+    const display = await upload(s, jpeg(10, 5));
+    const thumb = await upload(s, jpeg(10, 6));
+    let once = false;
+    s.beforeSave = (st) => {
+      if (once) return;
+      once = true;
+      st.commit({ gallery: { albums: [{ id: '2026-11-01-derby', title: 'Derby', date: '2026-11-01', photos: [] }] } });
+    };
+    const { status, body } = await call(s, post('gallery-add', { newAlbum: { title: 'Derby', date: '2026-11-01' }, photos: [{ display, thumb, w: 10, h: 10 }] }));
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ saved: true, message: 'admin: gallery 2026-11-01-derby-2 created with 1 photo' });
+    expect(s.loads).toBe(2);
+    const after = await s.load();
+    expect(after.gallery.albums.map((a) => [a.id, a.photos.map((p) => p.id)])).toEqual([
+      ['2026-11-01-derby', []],
+      ['2026-11-01-derby-2', [display.slice(0, 10)]],
+    ]);
+    expect(after.photoFiles.map((f) => f.path)).toEqual([`/photos/2026-11-01-derby-2/${display.slice(0, 10)}.jpg`, `/photos/2026-11-01-derby-2/${display.slice(0, 10)}.thumb.jpg`]);
+  });
+
+  it('answers a new album sent again after a lost answer as unchanged, without a second album', async () => {
+    const s = store();
+    const display = await upload(s, jpeg(10, 7));
+    const thumb = await upload(s, jpeg(10, 8));
+    const request = { newAlbum: { title: 'Derby', date: '2026-11-01', game: 306 }, photos: [{ display, thumb, w: 10, h: 10 }] };
+    expect((await call(s, post('gallery-add', request))).body).toMatchObject({ saved: true });
+    expect(await call(s, post('gallery-add', request))).toEqual({ status: 200, body: { saved: false } });
+    expect(s.saves).toHaveLength(1);
+    expect((await s.load()).gallery.albums.map((a) => a.id)).toEqual(['2026-11-01-derby']);
+  });
+
   it('refuses a file that is not a JPEG, not base64, or too large', async () => {
     const s = store();
     const refused = async (data: unknown) => (await call(s, post('gallery-blob', { data }))).status;
@@ -339,6 +373,7 @@ describe('gallery', () => {
     expect(await refused('/9j/4AA')).toBe(400);
     expect(await refused(jpeg(MAX_PHOTO_BYTES).toString('base64'))).toBe(400);
     expect(await refused(42)).toBe(400);
+    expect((await call(s, post('gallery-blob', JSON.stringify({ data: `/9j/${'A'.repeat(MAX_BODY_BYTES)}` })))).status).toBe(413);
     expect(s.blobs.size).toBe(0);
   });
 
@@ -359,7 +394,10 @@ describe('gallery', () => {
     const s = store();
     const status = async (route: string, body: unknown) => (await call(s, post(route, body))).status;
     expect(await status('gallery-delete', { album: '../../src' })).toBe(400);
-    expect(await status('gallery-edit', { album: '2026-11-01-x', title: 'X', date: '2026-11-01', game: null, order: ['../a'], remove: [] })).toBe(400);
+    const was = { title: 'X', date: '2026-11-01', game: null };
+    expect(await status('gallery-edit', { album: '2026-11-01-x', was, title: 'X', date: '2026-11-01', game: null, order: ['../a'], remove: [] })).toBe(400);
+    expect(await status('gallery-edit', { album: '2026-11-01-x', title: 'X', date: '2026-11-01', game: null, order: [], remove: [] })).toBe(400);
+    expect(await status('gallery-edit', { album: '2026-11-01-x', was: { ...was, game: '306' }, title: 'X', date: '2026-11-01', game: null, order: [], remove: [] })).toBe(400);
     expect(await status('gallery-add', { album: '2026-11-01-x', photos: [{ display: 'HEAD', thumb: 'HEAD', w: 1, h: 1 }] })).toBe(400);
     expect(await status('gallery-add', { album: '2026-11-01-x', photos: [], path: '/etc' })).toBe(400);
     expect(await status('gallery-add', { album: '2026-11-01-x', photos: Array.from({ length: 101 }, () => ({ display: 'a'.repeat(40), thumb: 'b'.repeat(40), w: 1, h: 1 })) })).toBe(400);
@@ -368,5 +406,36 @@ describe('gallery', () => {
 
   it('answers 404 for an unknown album', async () => {
     expect((await call(store(), post('gallery-delete', { album: '2026-11-01-none' }))).status).toBe(404);
+  });
+});
+
+describe('GitHub asking to slow down', () => {
+  async function answer(s: MemoryDataStore, request: Request) {
+    const response = await handleAdminRequest(request, { email: EMAIL }, deps(s));
+    return { status: response.status, retryAfter: response.headers.get('Retry-After'), body: (await response.json()) as Record<string, unknown> };
+  }
+
+  it('answers an upload with 429, the seconds to wait and Retry-After', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = store();
+    s.putBlob = async () => {
+      throw new RateLimitedError(42, 'GitHub: HTTP 403 on POST git/blobs, asked to slow down for 42 s');
+    };
+    const out = await answer(s, post('gallery-blob', { data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64') }));
+    expect(out).toEqual({ status: 429, retryAfter: '42', body: { error: 'GitHub asks to slow down', retryAfter: 42 } });
+    expect(warned).toHaveBeenCalledOnce();
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('answers a command with 429 at once, without trying again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = store();
+    s.save = async () => {
+      throw new RateLimitedError(120);
+    };
+    const out = await answer(s, post('score', { game: 304, result: { home: 33, away: 54 } }));
+    expect(out).toEqual({ status: 429, retryAfter: '120', body: { error: 'GitHub asks to slow down', retryAfter: 120 } });
+    expect(s.loads).toBe(1);
   });
 });

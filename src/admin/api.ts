@@ -65,8 +65,20 @@ function describe(status: number, error: unknown): string {
 }
 
 /**
+ * GitHub refused because too many requests were sent: how long to wait, from the server's `retryAfter` in seconds
+ * (a minute when it is missing), in whole minutes from a minute on.
+ */
+function slowDownMessage(retryAfter: unknown): string {
+  const seconds = typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 60;
+  const minutes = Math.ceil(seconds / 60);
+  const wait = seconds < 60 ? `${seconds} second${seconds === 1 ? '' : 's'}` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  return `GitHub asks to slow down. Wait about ${wait}, then press Save again; photos already uploaded will not be sent again.`;
+}
+
+/**
  * Reads an answer of the admin API. An expired Access session shows up as an opaque redirect, status 0,
- * 401, or a page that is not JSON (the sign-in page); a non-JSON server failure (5xx) stays an error.
+ * 401, or a page that is not JSON (the sign-in page); a non-JSON server failure (5xx) stays an error, and 429 is
+ * always the request to slow down.
  */
 export function readOutcome<T>(response: ResponseLike, text: string): ApiOutcome<T> {
   if (response.type === 'opaqueredirect' || response.status === 0 || response.status === 401) return { kind: 'expired' };
@@ -77,6 +89,7 @@ export function readOutcome<T>(response: ResponseLike, text: string): ApiOutcome
   } catch {
     body = undefined;
   }
+  if (response.status === 429) return { kind: 'error', status: 429, message: slowDownMessage((body as Record<string, unknown> | undefined)?.retryAfter) };
   if (body === undefined || typeof body !== 'object' || body === null) {
     if (response.status >= 500) return { kind: 'error', status: response.status, message: describe(response.status, undefined) };
     return { kind: 'expired' };

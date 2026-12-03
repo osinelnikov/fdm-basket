@@ -1,0 +1,35 @@
+/* Photo gallery, built on the site's tokens from styles.css and the section header of learn.css */
+.gallery{display:grid;gap:14px}
+.gallery-note{margin:0;padding:14px 18px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);color:var(--muted)}
+.album-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+.album-card{display:flex;flex-direction:column;overflow:hidden;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);text-decoration:none;transition:transform .18s}
+.album-card:hover{transform:translateY(-2px)}
+.album-card:focus-visible{outline:3px solid var(--brand-2);outline-offset:2px}
+.album-card img{display:block;width:100%;height:auto;aspect-ratio:3/2;object-fit:cover;background:var(--line)}
+.album-card-text{display:grid;gap:4px;padding:14px 18px 16px;font-size:13px;color:var(--muted)}
+.album-card-text b{font-size:17px;font-weight:800;color:var(--text);letter-spacing:-.01em}
+.gallery-back{justify-self:start;color:var(--link);font-size:14px;font-weight:700;text-decoration:none}
+.gallery-back:hover{text-decoration:underline}
+.album-title{margin:0;font-size:clamp(22px,4vw,30px);font-weight:900;letter-spacing:-.01em}
+.album-meta{margin:0;color:var(--muted);font-size:14px}
+.photo-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+.photo-thumb{display:block;border-radius:10px;overflow:hidden;background:var(--line)}
+.photo-thumb img{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover;transition:transform .2s}
+.photo-thumb:hover img{transform:scale(1.03)}
+.photo-thumb:focus-visible{outline:3px solid var(--brand-2);outline-offset:2px}
+
+/* full-screen view of one photo */
+dialog.lightbox{box-sizing:border-box;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:rgba(6,10,18,.94);color:#fff;overscroll-behavior:contain}
+dialog.lightbox::backdrop{background:rgba(6,10,18,.94)}
+.lightbox figure{margin:0;height:100%;display:grid;grid-template-rows:minmax(0,1fr) auto;place-items:center;padding:56px 64px 16px;box-sizing:border-box}
+.lightbox img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;touch-action:pan-y;user-select:none;-webkit-user-drag:none}
+.lightbox figcaption{padding-top:10px;font-size:14px;font-weight:700;opacity:.8;font-variant-numeric:tabular-nums}
+.lightbox button{position:absolute;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;font:inherit;font-size:30px;line-height:1;cursor:pointer}
+.lightbox button:hover{background:rgba(255,255,255,.26)}
+.lightbox button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.lightbox-step{top:50%;transform:translateY(-50%)}
+.lightbox-step.prev{left:10px}
+.lightbox-step.next{right:10px}
+.lightbox-close{top:10px;right:10px}
+@media (max-width:600px){.album-grid{grid-template-columns:1fr}.photo-grid{grid-template-columns:repeat(3,1fr);gap:4px}.lightbox figure{padding:56px 8px 16px}.lightbox-step{top:auto;bottom:8px;transform:none}}
+@media (prefers-reduced-motion:reduce){.album-card,.photo-thumb img{transition:none}.album-card:hover{transform:none}.photo-thumb:hover img{transform:none}}

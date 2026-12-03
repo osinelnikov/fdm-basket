@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { VersionConflictError, type ChangeSet } from '../src/admin/datastore.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RateLimitedError, VersionConflictError, type ChangeSet } from '../src/admin/datastore.ts';
 import { GitHubDataStore, serializeBoxScore } from '../src/admin/github-datastore.ts';
 import { serializeGallery, serializeMatches, serializeStandings } from '../src/data/serialize.ts';
 import type { BoxScore, Gallery, Match, Standings } from '../src/data/types.ts';
@@ -32,7 +32,7 @@ interface Call {
   body?: Record<string, unknown>;
 }
 
-type Answer = { status?: number; body: unknown } | Error;
+type Answer = { status?: number; body: unknown; headers?: Record<string, string> } | Error;
 
 /** Answers of the REST Git Data API by "METHOD path" after /repos/owner/fdm-basket/, e.g. "POST git/trees". */
 const REST_ANSWERS: Record<string, Answer> = {
@@ -59,7 +59,7 @@ function fakeGitHub(
     const reply = (answer: Answer) => {
       if (answer instanceof Error) throw answer;
       const text = typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body);
-      return new Response(text, { status: answer.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response(text, { status: answer.status ?? 200, headers: { 'Content-Type': 'application/json', ...answer.headers } });
     };
     const prefix = 'https://api.github.com/repos/owner/fdm-basket/';
     if (url.startsWith(prefix)) {
@@ -363,5 +363,56 @@ describe('GitHubDataStore.save of a gallery change', () => {
     const github = fakeGitHub();
     await expect(storeWith(github.fetch).save(bad as ChangeSet, OID, 'admin: x')).rejects.toThrow();
     expect(github.calls).toHaveLength(0);
+  });
+});
+
+describe('GitHubDataStore when GitHub asks to slow down', () => {
+  const SECONDARY = 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.';
+  const NOW = Date.UTC(2026, 11, 3, 10, 0, 0);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const blobRefusal = async (answer: Answer) => failureOf(storeWith(fakeGitHub(undefined, { 'POST git/blobs': answer }).fetch).putBlob('AAAA'));
+
+  it.each<[string, Answer, number]>([
+    ['a 403 naming the secondary rate limit, with retry-after', { status: 403, body: { message: SECONDARY }, headers: { 'retry-after': '30' } }, 30],
+    ['a 429 without any header', { status: 429, body: { message: 'Too many requests' } }, 60],
+    ['a 403 naming the rate limit, without any header', { status: 403, body: { message: `API rate limit exceeded for ${TOKEN}` } }, 60],
+    ['a 403 with nothing remaining until the reset', { status: 403, body: { message: 'Forbidden' }, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(NOW / 1000 + 125) } }, 125],
+    ['a 403 with nothing remaining and a reset already past', { status: 403, body: {}, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(NOW / 1000 - 5) } }, 1],
+    ['a 429 whose retry-after wins over the reset', { status: 429, body: {}, headers: { 'retry-after': '7', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(NOW / 1000 + 600) } }, 7],
+  ])('recognises %s when storing a file', async (_, answer, seconds) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const error = await blobRefusal(answer);
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect((error as RateLimitedError).retryAfter).toBe(seconds);
+    expect(error.message).toMatch(/^GitHub: HTTP 4\d\d on POST git\/blobs/);
+    expect(error.message).not.toContain(TOKEN);
+  });
+
+  it('keeps another refusal an ordinary error', async () => {
+    const forbidden = await blobRefusal({ status: 403, body: { message: 'Resource not accessible by personal access token' }, headers: { 'x-ratelimit-remaining': '4999' } });
+    expect(forbidden).not.toBeInstanceOf(RateLimitedError);
+    expect(forbidden.message).toMatch(/^GitHub: HTTP 403 on POST git\/blobs/);
+  });
+
+  it('recognises it on a step of a gallery commit, not as a conflict', async () => {
+    const rest = { 'POST git/trees': { status: 403, body: { message: SECONDARY }, headers: { 'retry-after': '90' } } };
+    const error = await failureOf(storeWith(fakeGitHub(undefined, rest).fetch).save({ gallery: JSON.parse(GALLERY_TEXT) as Gallery }, OID, 'admin: x'));
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect((error as RateLimitedError).retryAfter).toBe(90);
+  });
+
+  it.each<[string, Answer, number]>([
+    ['a 403 naming the secondary rate limit', { status: 403, body: { message: SECONDARY }, headers: { 'retry-after': '45' } }, 45],
+    ['a RATE_LIMITED error', { body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } }, 60],
+  ])('recognises %s of the GraphQL API', async (_, answer, seconds) => {
+    const error = await failureOf(storeWith(fakeGitHub(answer).fetch).save({ matches: JSON.parse(MATCHES_TEXT) as Match[] }, OID, 'admin: x'));
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect((error as RateLimitedError).retryAfter).toBe(seconds);
+    expect(error.message).not.toContain(TOKEN);
   });
 });

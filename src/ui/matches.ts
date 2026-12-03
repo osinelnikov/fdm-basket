@@ -2,12 +2,16 @@ import { gcalUrl } from '../calendar/gcal.ts';
 import { FALLBACK_CREST, MATCHES, MONTH_THEMES, VENUES } from '../data/fixtures.ts';
 import type { Match } from '../data/types.ts';
 import { type Filter, isAway, mapsUrl, matchesFilter, monthKey, nextMatch } from '../domain.ts';
+import { galleryHash } from '../gallery/view.ts';
 import { teamName } from '../i18n';
 import { hasBoxScore } from './boxscore.ts';
 import type { ViewContext } from './context.ts';
 import { crest } from './crest.ts';
 import { capitalize, esc, formatDate, romeToday } from './format.ts';
 import { readCollapsed, writeCollapsed } from './storage.ts';
+
+/** The gallery page at a game's album, in the language being read. */
+export const albumHref = (album: string, lang: string): string => `/gallery/?lang=${lang}${galleryHash(album)}`;
 
 const nextTag = ({ t }: ViewContext): string => `<span class="tag next">${esc(t.tagNext)}</span>`;
 
@@ -45,10 +49,12 @@ const PDF_ICON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" st
 
 const STATS_ICON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M3.5 14.5h17M9.2 9.5v10M14.8 9.5v10"/></svg>';
 
+const PHOTO_ICON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m3.5 17.5 5-5 3.5 3.5 2.5-2.5 5.5 5"/></svg>';
+
 const WARNING_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 21.5 20h-19z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path class="bang" d="M12 9.6v4.8" fill="none" stroke-width="2.4" stroke-linecap="round"/><circle class="bang" cx="12" cy="17.4" r="1.3"/></svg>';
 
-/** Icons under the score: the game video on YouTube and the statistics, each only when known. */
-function mediaLinks(m: Match, { t }: ViewContext): string {
+/** Icons under the score: the game video on YouTube, the statistics and the photo album, each only when known. */
+function mediaLinks(m: Match, { lang, t }: ViewContext): string {
   const out: string[] = [];
   if (m.video) {
     const label = esc(t.watchVideo(m.game));
@@ -60,6 +66,10 @@ function mediaLinks(m: Match, { t }: ViewContext): string {
   } else if (m.stats) {
     const label = esc(t.statsPdf(m.game));
     out.push(`<a class="media-link pdf" href="${esc(m.stats)}" download aria-label="${label}" title="${label}">${PDF_ICON}</a>`);
+  }
+  if (m.album) {
+    const label = esc(t.openAlbum(m.game));
+    out.push(`<a class="media-link photos" href="${esc(albumHref(m.album, lang))}" aria-label="${label}" title="${label}">${PHOTO_ICON}</a>`);
   }
   return out.length ? `<div class="media">${out.join('')}</div>` : '';
 }

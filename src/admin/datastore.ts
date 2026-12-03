@@ -46,6 +46,18 @@ export class VersionConflictError extends Error {
   }
 }
 
+/** The store refused the request because too many were sent; it may be tried again after `retryAfter` seconds. */
+export class RateLimitedError extends Error {
+  /** Whole seconds to wait, at least 1. */
+  readonly retryAfter: number;
+
+  constructor(retryAfter: number, message = 'The store asks to slow down') {
+    super(message);
+    this.name = 'RateLimitedError';
+    this.retryAfter = Number.isFinite(retryAfter) ? Math.max(1, Math.ceil(retryAfter)) : 60;
+  }
+}
+
 export interface DataStore {
   load(): Promise<Snapshot>;
   /** Atomically applies the changes if the stored version is still `expectedVersion`; otherwise throws VersionConflictError. */

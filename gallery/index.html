@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Photo gallery · Pallacanestro Forte dei Marmi</title>
+  <meta name="description" content="Photos of the games and events of Pallacanestro Forte dei Marmi A and B, by album.">
+  <link rel="icon" href="/logos/fdm.png">
+  <link rel="alternate" hreflang="it" href="https://fdm-basket.pages.dev/gallery/?lang=it">
+  <link rel="alternate" hreflang="en" href="https://fdm-basket.pages.dev/gallery/?lang=en">
+  <link rel="alternate" hreflang="x-default" href="https://fdm-basket.pages.dev/gallery/">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
+  <link rel="stylesheet" href="/src/styles.css">
+  <link rel="stylesheet" href="/src/learn/learn.css">
+  <link rel="stylesheet" href="/src/gallery/gallery.css">
+  <script type="module" src="/src/gallery/main.ts" blocking="render"></script>
+</head>
+<body>
+<main>
+  <header class="hero hero-compact">
+    <div class="hero-top">
+      <div class="eyebrow" data-i18n="eyebrow">UISP · Serie A/2 · Tirreno Nord · Season 2026/27</div>
+      <div class="lang-switch" id="lang-switch" role="group" aria-label="Language" data-i18n-aria="langSwitch"></div>
+    </div>
+    <a class="learn-home" id="gallery-home" href="/" data-i18n="learnHome">← FDM fixtures</a>
+    <h1 data-i18n="galleryHeading">Photo gallery</h1>
+    <p class="intro" data-i18n="galleryIntro">Photos of the games and events of FDM A and FDM B, by album.</p>
+  </header>
+
+  <section id="gallery" class="gallery"></section>
+
+  <dialog class="lightbox" id="lightbox">
+    <figure>
+      <img id="lightbox-image" alt="">
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+    <button type="button" class="lightbox-step prev" data-step="-1" aria-label="Previous photo" data-i18n-aria="galleryPrev">‹</button>
+    <button type="button" class="lightbox-step next" data-step="1" aria-label="Next photo" data-i18n-aria="galleryNext">›</button>
+    <button type="button" class="lightbox-close" data-close aria-label="Close" data-i18n-aria="galleryClose">×</button>
+  </dialog>
+
+  <footer>
+    <p class="copyright">🇺🇦 © 2026 Oleg Sinelnikov · <a href="mailto:sinol.work@gmail.com">sinol.work@gmail.com</a></p>
+  </footer>
+</main>
+</body>
+</html>

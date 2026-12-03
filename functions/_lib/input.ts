@@ -246,6 +246,7 @@ export const parseGalleryEdit = (body: unknown) =>
     object<EditAlbumInput>(
       {
         album: albumId,
+        was: object({ title: string(MAX_TEXT), date, game: nullableGame }),
         title: string(MAX_TEXT),
         date,
         game: nullableGame,

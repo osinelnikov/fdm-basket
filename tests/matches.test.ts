@@ -52,6 +52,14 @@ describe('video and statistics icons on a match card', () => {
     const html = matchCard({ ...base, video: 'https://www.youtube.com/watch?v=a&t=60"' }, enCtx);
     expect(html).toContain('href="https://www.youtube.com/watch?v=a&amp;t=60&quot;"');
   });
+
+  it('links a game with an album to it in the gallery, in the page language, after the other icons', () => {
+    const html = matchCard({ ...base, video: 'https://youtu.be/abc123', stats: '/stats/999.pdf', game: 999, album: '2026-10-28-perignano' }, itCtx);
+    expect(html).toContain('<a class="media-link photos" href="/gallery/?lang=it#2026-10-28-perignano" aria-label="Foto della gara n° 999" title="Foto della gara n° 999">');
+    expect(html.indexOf('media-link pdf')).toBeLessThan(html.indexOf('media-link photos'));
+    expect(matchCard({ ...base, album: '2026-10-28-perignano' }, enCtx)).toContain('href="/gallery/?lang=en#2026-10-28-perignano" aria-label="Photos of game 310"');
+    expect(matchCard(base, enCtx)).not.toContain('media-link photos');
+  });
 });
 
 describe('postponed game', () => {

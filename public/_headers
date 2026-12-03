@@ -7,6 +7,10 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# A gallery file is named after its content, so the same address never holds another picture.
+/photos/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /fdm-2026-27.ics
   Content-Type: text/calendar; charset=utf-8
   Cache-Control: public, max-age=300

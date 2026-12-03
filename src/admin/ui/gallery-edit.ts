@@ -3,6 +3,7 @@ import type { Album } from '../../data/types.ts';
 import { isCalendarDate } from '../../data/validate.ts';
 import { photoUrl } from '../../gallery/paths.ts';
 import type { AdminState } from '../api.ts';
+import type { AlbumWas } from '../commands.ts';
 import { mediaGames } from '../eligible.ts';
 import { albumLabel, albumsNewestFirst, galleryEditChanges } from '../preview.ts';
 import { gameOptions, type ActionSpec, type Plan, type Values } from './shell.ts';
@@ -14,6 +15,8 @@ export function galleryEditAction(): ActionSpec {
   /** Every photo of the album in the new order, removed ones included where they were. */
   let order: string[] = [];
   let removed = new Set<string>();
+  /** Title, date and game of the album as the fields were filled from, so the server can refuse an edit of a changed album. */
+  let was: AlbumWas = { title: '', date: '', game: null };
   const $ = <T extends Element>(selector: string) => body.querySelector<T>(selector);
 
   const selectedAlbum = (state: AdminState): Album | undefined => state.gallery.albums.find((a) => a.id === $<HTMLSelectElement>('#ge-album')?.value);
@@ -62,6 +65,7 @@ export function galleryEditAction(): ActionSpec {
     removed = new Set(keptRemoved);
 
     const linked = state.matches.find((m) => m.album === album.id);
+    was = { title: album.title, date: album.date, game: linked?.game ?? null };
     const games = mediaGames(state.matches).filter((m) => m.album === undefined || m.album === album.id);
     fields.innerHTML = `<div class="cp-grid2">
         <div class="cp-field"><label for="ge-title">Title</label><input id="ge-title" name="title" maxlength="100" autocomplete="off" value="${esc(album.title)}"></div>
@@ -120,6 +124,8 @@ export function galleryEditAction(): ActionSpec {
         else removed.delete(box.dataset.remove!);
         store();
         renderList(album);
+        // The list is drawn anew: the focus goes back to the same box, as after a move.
+        root.querySelector<HTMLInputElement>(`[data-remove="${box.dataset.remove}"]`)?.focus();
       });
       // A thumbnail not published yet shows an empty frame instead of a broken image (error events do not bubble).
       root.addEventListener('error', (e) => {
@@ -139,8 +145,9 @@ export function galleryEditAction(): ActionSpec {
       if (!album) return plan;
       const title = $<HTMLInputElement>('#ge-title')!.value;
       const date = $<HTMLInputElement>('#ge-date')!.value;
-      const game = state.matches.find((m) => m.game === Number($<HTMLSelectElement>('#ge-game')!.value));
       const stays = order.filter((id) => !removed.has(id));
+      // An album left without photos loses its game, as the server does it.
+      const game = stays.length === 0 ? undefined : state.matches.find((m) => m.game === Number($<HTMLSelectElement>('#ge-game')!.value));
       const chosen = $<HTMLInputElement>('input[name="cover"]:checked')?.value;
       const cover = chosen && stays.includes(chosen) ? chosen : undefined;
 
@@ -151,13 +158,14 @@ export function galleryEditAction(): ActionSpec {
       const notes: string[] = [];
       if (removed.size > 0) notes.push('Removed photos disappear from the site; they stay in the public history of the repository.');
       if (album.cover && removed.has(album.cover) && !cover && stays.length > 0) notes.push('The cover is removed: the first remaining photo becomes the cover.');
-      if (album.photos.length > 0 && stays.length === 0) notes.push('An album without photos is not shown on the site.');
+      if (album.photos.length > 0 && stays.length === 0) notes.push('An album without photos is not shown on the site and loses its game.');
       plan.notes = notes;
 
       const linked = state.matches.find((m) => m.album === album.id);
       plan.changes = galleryEditChanges(album, linked, { title, date, game, order: stays, cover, removed: removed.size });
       plan.payload = () => ({
         album: album.id,
+        was,
         title: title.trim(),
         date,
         game: game ? game.game : null,

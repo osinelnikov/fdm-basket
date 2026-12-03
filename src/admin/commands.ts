@@ -278,11 +278,20 @@ export interface AddPhotosInput extends Common {
   photos: UploadedPhoto[];
 }
 
-export interface EditAlbumInput extends Common {
-  album: string;
+/** What the album looked like when the edit was made, to refuse an edit of an album changed since. */
+export interface AlbumWas {
   title: string;
   date: string;
-  /** The game the album belongs to, or null for none. */
+  /** The game linked to the album, or null for none. */
+  game: number | null;
+}
+
+export interface EditAlbumInput extends Common {
+  album: string;
+  was: AlbumWas;
+  title: string;
+  date: string;
+  /** The game the album belongs to, or null for none; an album left without photos loses its game. */
   game: number | null;
   /** The photos that stay, in their new order: every photo of the album except those in `remove`. */
   order: string[];
@@ -388,6 +397,14 @@ export function addPhotos(snapshot: Snapshot, input: AddPhotosInput, today: stri
   if (input.newAlbum) {
     const { title, date, game } = input.newAlbum;
     if (!isCalendarDate(date)) return rejected(422, `album: "${date.slice(0, 20)}" is not a date in the form YYYY-MM-DD`);
+    // The same request sent again after its answer was lost finds the album it created, with all its photos.
+    const wanted = input.photos.map((p) => photoIdOf(p.display));
+    const created = gallery.albums.some((a) => {
+      if (a.title !== title.trim() || a.date !== date) return false;
+      const ids = new Set(a.photos.map((p) => p.id));
+      return wanted.every((id) => ids.has(id));
+    });
+    if (created) return unchanged;
     album = { id: newAlbumId(date, title.trim(), gallery), title: title.trim(), date, photos: [] };
     const problem = linkProblem(snapshot, album.id, game);
     if (problem) return problem;
@@ -427,22 +444,28 @@ export function editAlbum(snapshot: Snapshot, input: EditAlbumInput, today: stri
   if (index < 0) return unknownAlbum(input.album);
   const current = snapshot.gallery.albums[index];
 
-  const ids = current.photos.map((p) => p.id);
+  const linkedGame = snapshot.matches.find((m) => m.album === current.id)?.game ?? null;
+  if (current.title !== input.was.title || current.date !== input.was.date || linkedGame !== input.was.game) {
+    return rejected(422, `album ${current.id}: it was changed meanwhile; reload and try again`);
+  }
+  const ids = new Set(current.photos.map((p) => p.id));
   const remove = new Set(input.remove);
-  const stays = ids.filter((id) => !remove.has(id));
-  const sameSet = input.order.length === stays.length && new Set(input.order).size === stays.length && input.order.every((id) => stays.includes(id));
-  if (input.remove.some((id) => !ids.includes(id)) || !sameSet) {
+  const stays = new Set([...ids].filter((id) => !remove.has(id)));
+  const order = new Set(input.order);
+  const sameSet = input.order.length === stays.size && order.size === stays.size && input.order.every((id) => stays.has(id));
+  if (remove.size !== input.remove.length || input.remove.some((id) => !ids.has(id)) || !sameSet) {
     return rejected(422, `album ${current.id}: its photos changed meanwhile; reload and try again`);
   }
   if (!isCalendarDate(input.date)) return rejected(422, `album ${current.id}: "${input.date.slice(0, 20)}" is not a date in the form YYYY-MM-DD`);
-  const game = input.game ?? undefined;
+  // An album without photos is not shown on the site, so a game card must not lead to it.
+  const game = input.order.length === 0 ? undefined : (input.game ?? undefined);
   const problem = linkProblem(snapshot, current.id, game);
   if (problem) return problem;
 
   const byId = new Map(current.photos.map((p) => [p.id, p]));
   const photos = input.order.map((id) => byId.get(id)!);
   const cover = input.cover ?? photos[0]?.id;
-  if (cover !== undefined && !input.order.includes(cover)) return rejected(422, `album ${current.id}: the cover must be one of the photos that stay`);
+  if (cover !== undefined && !order.has(cover)) return rejected(422, `album ${current.id}: the cover must be one of the photos that stay`);
 
   const album: Album = { id: current.id, title: input.title.trim(), date: input.date, photos };
   if (cover !== undefined) album.cover = cover;
