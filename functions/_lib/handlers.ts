@@ -1,4 +1,7 @@
 import {
+  addPhotos,
+  deleteAlbum,
+  editAlbum,
   postpone,
   replaceStandings,
   reschedule,
@@ -10,7 +13,19 @@ import {
 } from '../../src/admin/commands.ts';
 import type { DataStore, Snapshot } from '../../src/admin/datastore.ts';
 import { runCommand } from '../../src/admin/run.ts';
-import { InputError, parsePostpone, parseReschedule, parseScore, parseStandings, parseStats, parseVideo } from './input.ts';
+import {
+  InputError,
+  parseGalleryAdd,
+  parseGalleryBlob,
+  parseGalleryDelete,
+  parseGalleryEdit,
+  parsePostpone,
+  parseReschedule,
+  parseScore,
+  parseStandings,
+  parseStats,
+  parseVideo,
+} from './input.ts';
 import { failure, json } from './respond.ts';
 
 export interface HandlerDeps {
@@ -24,7 +39,7 @@ export interface Identity {
   email: string;
 }
 
-/** Largest accepted request body: a statistics PDF of about 50 KB grows by a third in base64, plus its box score. */
+/** Largest accepted request body: a statistics PDF or one gallery file grows by a third in base64, plus the rest of the request. */
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 const PREFIX = '/api/admin/';
@@ -65,7 +80,22 @@ const COMMANDS: Record<string, (body: unknown) => (snapshot: Snapshot, today: st
     const input = parseReschedule(body);
     return (s, today) => reschedule(s, input, today);
   },
+  'gallery-add': (body) => {
+    const input = parseGalleryAdd(body);
+    return (s, today) => addPhotos(s, input, today);
+  },
+  'gallery-edit': (body) => {
+    const input = parseGalleryEdit(body);
+    return (s, today) => editAlbum(s, input, today);
+  },
+  'gallery-delete': (body) => {
+    const input = parseGalleryDelete(body);
+    return (s, today) => deleteAlbum(s, input, today);
+  },
 };
+
+/** Route that stores one gallery file ahead of the gallery-add command that publishes it. */
+const BLOB_ROUTE = 'gallery-blob';
 
 class BodyTooLarge extends Error {}
 
@@ -121,7 +151,27 @@ async function state(identity: Identity, deps: HandlerDeps): Promise<Response> {
       .map(Number)
       .sort((a, b) => a - b),
     statsPaths: snapshot.statsPaths,
+    gallery: snapshot.gallery,
+    photoFiles: snapshot.photoFiles,
   });
+}
+
+/** Stores one gallery file and answers its id; nothing is published until a command refers to it. */
+async function blob(request: Request, deps: HandlerDeps): Promise<Response> {
+  let data: string;
+  try {
+    data = parseGalleryBlob(JSON.parse(await readBody(request, MAX_BODY_BYTES))).data;
+  } catch (error) {
+    if (error instanceof BodyTooLarge) return failure(413, `the request is larger than ${MAX_BODY_BYTES} bytes`);
+    if (error instanceof InputError) return failure(400, `invalid request: ${error.message}`);
+    return failure(400, 'the request is not valid JSON');
+  }
+  try {
+    return json(200, { blob: await deps.store.putBlob(data) });
+  } catch (error) {
+    logFailure(error);
+    return failure(502, 'storage error');
+  }
 }
 
 async function command(name: string, request: Request, deps: HandlerDeps): Promise<Response> {
@@ -170,6 +220,9 @@ export async function handleAdminRequest(request: Request, identity: Identity, d
 
   if (route === 'state') {
     return request.method === 'GET' ? state(identity, deps) : failure(405, 'method not allowed', { Allow: 'GET' });
+  }
+  if (route === BLOB_ROUTE) {
+    return request.method === 'POST' ? blob(request, deps) : failure(405, 'method not allowed', { Allow: 'POST' });
   }
   if (Object.hasOwn(COMMANDS, route)) {
     return request.method === 'POST' ? command(route, request, deps) : failure(405, 'method not allowed', { Allow: 'POST' });

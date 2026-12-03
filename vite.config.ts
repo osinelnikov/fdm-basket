@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
@@ -54,9 +55,24 @@ async function toRequest(req: IncomingMessage): Promise<Request> {
   return new Request(url, { method: req.method, headers, body: chunks.length > 0 ? new Uint8Array(Buffer.concat(chunks)) : undefined });
 }
 
+/** Every file under public/photos as a site address with its git content id, as the admin API lists them. */
+function photoFiles(): { path: string; oid: string }[] {
+  const root = fromRoot('./public/photos/');
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const path = `${entry.parentPath}/${entry.name}`;
+      const bytes = readFileSync(path);
+      const oid = createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex');
+      return { path: '/photos/' + path.slice(root.length).replace(/^\/+/, ''), oid };
+    });
+}
+
 /**
  * Dev server only: answers /api/admin/* for a fixed owner from the repository data held in memory, so the
  * admin page can be tried locally. Saved changes live until the dev server stops; no file is written.
+ * Gallery files saved that way are served from memory under /photos/ as well.
  */
 function devAdminApi(): Plugin {
   return {
@@ -64,6 +80,7 @@ function devAdminApi(): Plugin {
     apply: 'serve',
     configureServer(server) {
       let handle: Promise<(request: Request) => Promise<Response>> | undefined;
+      let memory: import('./src/admin/memory-datastore.ts').MemoryDataStore | undefined;
       const load = async () => {
         // Loaded through Vite, which, unlike plain Node, imports the JSON data modules.
         const [{ handleAdminRequest, romeToday }, { MemoryDataStore }] = (await Promise.all([
@@ -84,12 +101,21 @@ function devAdminApi(): Plugin {
           standings: json('./src/data/standings.json'),
           boxScores,
           statsPaths,
+          gallery: json('./src/data/gallery.json'),
+          photoFiles: photoFiles(),
           version: '0',
         });
+        memory = store;
         return (request: Request) => handleAdminRequest(request, { email: 'dev@localhost' }, { store, today: () => romeToday() });
       };
       server.config.logger.info('  dev admin API: /api/admin/* uses in-memory data; saved changes are never written to files');
       server.middlewares.use((req, res, next) => {
+        const photo = req.url?.startsWith('/photos/') ? memory?.photo(req.url.split('?')[0]) : undefined;
+        if (photo) {
+          res.setHeader('Content-Type', 'image/jpeg');
+          res.end(Buffer.from(photo));
+          return;
+        }
         if (!req.url?.startsWith('/api/admin/')) return next();
         handle ??= load().catch((error) => {
           handle = undefined;

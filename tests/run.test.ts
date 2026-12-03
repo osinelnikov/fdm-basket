@@ -15,6 +15,8 @@ function store(): MemoryDataStore {
     standings: structuredClone(STANDINGS),
     boxScores: {},
     statsPaths: [...STATS_PATHS],
+    gallery: { albums: [] },
+    photoFiles: [],
     version: '0',
   };
   // Boxes are not needed here; statistics without a box score are valid.

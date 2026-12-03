@@ -108,6 +108,19 @@ input[aria-invalid="true"],select[aria-invalid="true"]{border-color:var(--bad-fg
 .cp-after{font-weight:700}
 .cp-notes,.cp-errors,.cp-scorers{margin:0;padding-left:18px;font-size:14px}
 .cp-errors{color:var(--bad-fg)}
+
+/* gallery photos in the dialogs */
+.cp-photos{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.cp-photos:empty{display:none}
+.cp-photo{display:grid;gap:4px;align-content:start;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:12px}
+.cp-photo img,.cp-photo-empty{display:block;width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;border-radius:8px;background:var(--line)}
+.cp-photo img.is-missing{visibility:hidden}
+.cp-photo-name{font-weight:700;overflow-wrap:anywhere}
+.cp-photo-status{color:var(--muted)}
+.cp-photo-tools{display:flex;gap:6px}
+.cp-photo.is-failed .cp-photo-status,.cp-photo.is-duplicate .cp-photo-status{color:var(--bad-fg)}
+.cp-photo.is-removed img{opacity:.35}
+.cp-photo .cp-radio,.cp-photo .cp-checkbox{font-size:12px}
 .cp-scorers{list-style:none;padding-left:0}
 .cp-table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line);border-radius:10px}
 .cp-mini,.cp-standings{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}

@@ -1,4 +1,6 @@
-import type { Match, Standings } from '../data/types.ts';
+import type { Gallery, Match, Standings } from '../data/types.ts';
+import { MAX_PHOTO_BYTES } from '../gallery/paths.ts';
+import type { PhotoFile } from './datastore.ts';
 
 /**
  * The admin page's side of the admin API: requests and the reading of answers.
@@ -18,6 +20,9 @@ export interface AdminState {
   boxScoreGames: number[];
   /** Published statistics files, e.g. '/stats/310.pdf'. */
   statsPaths: string[];
+  gallery: Gallery;
+  /** Every file under /photos with its git content id. */
+  photoFiles: PhotoFile[];
 }
 
 /** What a command returns when it is accepted. */
@@ -100,7 +105,11 @@ export function isAdminState(body: unknown): body is AdminState {
     typeof s.standings === 'object' &&
     s.standings !== null &&
     Array.isArray(s.boxScoreGames) &&
-    Array.isArray(s.statsPaths)
+    Array.isArray(s.statsPaths) &&
+    typeof s.gallery === 'object' &&
+    s.gallery !== null &&
+    Array.isArray((s.gallery as Record<string, unknown>).albums) &&
+    Array.isArray(s.photoFiles)
   );
 }
 
@@ -131,6 +140,23 @@ export async function sendCommand(command: string, payload: Record<string, unkno
   const body = JSON.stringify(payload);
   if (bodySize(body) > MAX_BODY_BYTES) return { kind: 'error', status: 413, message: MESSAGES[413] };
   return request<SaveResult>(`/api/admin/${command}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+}
+
+const PHOTO_TOO_LARGE = `The photo file is larger than ${(MAX_PHOTO_BYTES / 1024 / 1024).toFixed(1)} MB after resizing.`;
+
+/** Stores one gallery file (JPEG bytes) ahead of the command that publishes it; answers its id. */
+export async function uploadBlob(bytes: Uint8Array): Promise<ApiOutcome<{ blob: string }>> {
+  if (bytes.byteLength > MAX_PHOTO_BYTES) return { kind: 'error', status: 413, message: PHOTO_TOO_LARGE };
+  const outcome = await request<{ blob: string }>('/api/admin/gallery-blob', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: toBase64(bytes) }),
+  });
+  if (outcome.kind === 'ok' && !(typeof outcome.body.blob === 'string' && /^[0-9a-f]{40}$/.test(outcome.body.blob))) {
+    return { kind: 'error', status: 200, message: 'The server answered with unexpected data' };
+  }
+  if (outcome.kind === 'error' && outcome.status === 413) return { ...outcome, message: PHOTO_TOO_LARGE };
+  return outcome;
 }
 
 /** Base64 of the bytes, in chunks so a large file does not overflow the call stack. */

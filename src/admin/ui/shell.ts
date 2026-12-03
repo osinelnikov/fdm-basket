@@ -19,11 +19,19 @@ export interface App {
   refresh(): Promise<void>;
 }
 
+/** What a step before the command returns: more of the request body, or why the command cannot be sent. */
+export type UploadOutcome = { kind: 'ok'; payload: Record<string, unknown> } | { kind: 'expired' } | { kind: 'error'; message: string };
+
 /** What Save would do with the current input. */
 export interface Plan {
   command: string;
   /** Builds the request body; absent while the input cannot be saved. */
   payload?: () => Record<string, unknown>;
+  /**
+   * Runs after Save and before the command, e.g. to send files one by one; its payload is added to the body.
+   * `progress` shows a line of text while it runs.
+   */
+  upload?: (progress: (text: string) => void) => Promise<UploadOutcome>;
   changes: Change[];
   /** Problems that block saving. */
   errors: string[];
@@ -166,7 +174,8 @@ export class ActionDialog {
     this.done = d.querySelector('.cp-done')!;
 
     d.addEventListener('click', (e) => {
-      if (e.target instanceof Element && e.target.closest('[data-close]')) d.close();
+      // A save in progress, e.g. a long upload, keeps the dialog open so its outcome is seen.
+      if (!this.busy && e.target instanceof Element && e.target.closest('[data-close]')) d.close();
     });
     // Escape closes the dialog, except while a change is being saved.
     d.addEventListener('cancel', (e) => {
@@ -247,6 +256,19 @@ export class ActionDialog {
       const payload = plan.payload();
       const comment = this.comment.value.trim();
       if (comment) payload.comment = comment;
+      if (plan.upload) {
+        const uploaded = await plan.upload((text) => this.note(text));
+        if (uploaded.kind === 'expired') {
+          showExpired(this.message, { action: this.spec.id, values: captureValues(this.form) });
+          return;
+        }
+        if (uploaded.kind === 'error') {
+          this.note(uploaded.message, 'error');
+          return;
+        }
+        Object.assign(payload, uploaded.payload);
+        this.note('Saving…');
+      }
       const outcome = await sendCommand(plan.command, payload);
       switch (outcome.kind) {
         case 'ok':

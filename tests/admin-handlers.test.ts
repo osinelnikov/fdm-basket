@@ -6,6 +6,7 @@ import type { Snapshot } from '../src/admin/datastore.ts';
 import { serializeBoxScore } from '../src/admin/github-datastore.ts';
 import { MemoryDataStore } from '../src/admin/memory-datastore.ts';
 import { MAX_BODY_BYTES, handleAdminRequest, romeToday } from '../functions/_lib/handlers.ts';
+import { MAX_PHOTO_BYTES } from '../src/gallery/paths.ts';
 
 const TODAY = '2026-11-12';
 const EMAIL = 'owner@example.com';
@@ -21,6 +22,8 @@ function store(): MemoryDataStore {
     standings: structuredClone(STANDINGS),
     boxScores: structuredClone(BOX_SCORES),
     statsPaths: [...STATS_PATHS],
+    gallery: { albums: [] },
+    photoFiles: [],
     version: '0',
   };
   return new MemoryDataStore(snapshot);
@@ -60,6 +63,8 @@ describe('GET state', () => {
       standings: STANDINGS,
       boxScoreGames: [306, 309, 310, 314],
       statsPaths: ['/stats/306.pdf', '/stats/310.pdf', '/stats/309.pdf', '/stats/314.pdf'],
+      gallery: { albums: [] },
+      photoFiles: [],
     });
   });
 
@@ -266,5 +271,102 @@ describe('romeToday', () => {
   it('uses the date in Rome', () => {
     expect(romeToday(new Date('2026-11-12T23:30:00Z'))).toBe('2026-11-13');
     expect(romeToday(new Date('2026-07-01T21:59:00Z'))).toBe('2026-07-01');
+  });
+});
+
+describe('gallery', () => {
+  /** Header bytes of a JPEG followed by `size` more bytes. */
+  const jpeg = (size: number, seed = 0) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(size, seed)]);
+  const upload = async (s: MemoryDataStore, bytes: Buffer) => {
+    const { status, body } = await call(s, post('gallery-blob', { data: bytes.toString('base64') }));
+    expect(status).toBe(200);
+    return body.blob as string;
+  };
+
+  it('stores files, then publishes them in one change with a new album', async () => {
+    const s = store();
+    const display = await upload(s, jpeg(1000, 1));
+    const thumb = await upload(s, jpeg(100, 2));
+    expect(s.saves).toHaveLength(0);
+
+    const { status, body } = await call(
+      s,
+      post('gallery-add', { newAlbum: { title: 'Derby', date: '2026-11-01', game: 306 }, photos: [{ display, thumb, w: 1600, h: 1067 }] }),
+    );
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ saved: true, message: 'admin: gallery 2026-11-01-derby created with 1 photo' });
+    expect(s.saves).toHaveLength(1);
+
+    const state = (await call(s, new Request(`${ORIGIN}/api/admin/state`))).body as { gallery: { albums: { id: string }[] }; photoFiles: { path: string }[] };
+    const id = display.slice(0, 10);
+    expect(state.gallery.albums.map((a) => a.id)).toEqual(['2026-11-01-derby']);
+    expect(state.photoFiles.map((f) => f.path)).toEqual([`/photos/2026-11-01-derby/${id}.jpg`, `/photos/2026-11-01-derby/${id}.thumb.jpg`]);
+    expect(s.photo(`/photos/2026-11-01-derby/${id}.jpg`)).toEqual(new Uint8Array(jpeg(1000, 1)));
+    expect((await find(s, 306)).album).toBe('2026-11-01-derby');
+
+    const edited = await call(s, post('gallery-edit', { album: '2026-11-01-derby', title: 'Derby', date: '2026-11-01', game: null, order: [], remove: [id] }));
+    expect(edited.body).toMatchObject({ saved: true });
+    expect((await s.load()).photoFiles).toEqual([]);
+    expect(await find(s, 306)).not.toHaveProperty('album');
+
+    const deleted = await call(s, post('gallery-delete', { album: '2026-11-01-derby' }));
+    expect(deleted.body).toMatchObject({ saved: true, message: 'admin: gallery 2026-11-01-derby deleted' });
+    expect((await s.load()).gallery).toEqual({ albums: [] });
+  });
+
+  it('applies the photos to fresh data when the data changed after loading', async () => {
+    const s = store();
+    const display = await upload(s, jpeg(10, 3));
+    const thumb = await upload(s, jpeg(10, 4));
+    let once = false;
+    s.beforeSave = (st) => {
+      if (once) return;
+      once = true;
+      st.commit({});
+    };
+    const { status } = await call(s, post('gallery-add', { newAlbum: { title: 'Derby', date: '2026-11-01' }, photos: [{ display, thumb, w: 10, h: 10 }] }));
+    expect(status).toBe(200);
+    expect(s.loads).toBe(2);
+    expect((await s.load()).gallery.albums).toHaveLength(1);
+  });
+
+  it('refuses a file that is not a JPEG, not base64, or too large', async () => {
+    const s = store();
+    const refused = async (data: unknown) => (await call(s, post('gallery-blob', { data }))).status;
+    expect(await refused(Buffer.from('%PDF-1.4 not a photo').toString('base64'))).toBe(400);
+    expect(await refused(Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'))).toBe(400);
+    expect(await refused('/9j/4AAQ*!!!')).toBe(400);
+    expect(await refused('/9j/4AA')).toBe(400);
+    expect(await refused(jpeg(MAX_PHOTO_BYTES).toString('base64'))).toBe(400);
+    expect(await refused(42)).toBe(400);
+    expect(s.blobs.size).toBe(0);
+  });
+
+  it('answers 405 to a GET of the upload route and 502 without the cause when storing fails', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = store();
+    expect((await call(s, new Request(`${ORIGIN}/api/admin/gallery-blob`))).status).toBe(405);
+    s.putBlob = async () => {
+      throw new Error('GitHub: HTTP 403 on POST git/blobs - internal');
+    };
+    const { status, body } = await call(s, post('gallery-blob', { data: jpeg(10).toString('base64') }));
+    expect(status).toBe(502);
+    expect(body).toEqual({ error: 'storage error' });
+    expect(logged).toHaveBeenCalledOnce();
+  });
+
+  it('refuses ids that are not album or photo ids, and unknown fields', async () => {
+    const s = store();
+    const status = async (route: string, body: unknown) => (await call(s, post(route, body))).status;
+    expect(await status('gallery-delete', { album: '../../src' })).toBe(400);
+    expect(await status('gallery-edit', { album: '2026-11-01-x', title: 'X', date: '2026-11-01', game: null, order: ['../a'], remove: [] })).toBe(400);
+    expect(await status('gallery-add', { album: '2026-11-01-x', photos: [{ display: 'HEAD', thumb: 'HEAD', w: 1, h: 1 }] })).toBe(400);
+    expect(await status('gallery-add', { album: '2026-11-01-x', photos: [], path: '/etc' })).toBe(400);
+    expect(await status('gallery-add', { album: '2026-11-01-x', photos: Array.from({ length: 101 }, () => ({ display: 'a'.repeat(40), thumb: 'b'.repeat(40), w: 1, h: 1 })) })).toBe(400);
+    expect(s.loads).toBe(0);
+  });
+
+  it('answers 404 for an unknown album', async () => {
+    expect((await call(store(), post('gallery-delete', { album: '2026-11-01-none' }))).status).toBe(404);
   });
 });

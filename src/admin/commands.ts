@@ -1,7 +1,8 @@
 import { MONTH_THEMES, TEAMS, VENUES } from '../data/fixtures.ts';
-import { serializeMatches, serializeStandings } from '../data/serialize.ts';
-import type { BoxScore, Match, MatchResult, Standings, TeamBox, VenueId } from '../data/types.ts';
-import { validateBoxScore, validateMatches, validateStandings, type DataContext } from '../data/validate.ts';
+import { serializeGallery, serializeMatches, serializeStandings } from '../data/serialize.ts';
+import type { Album, BoxScore, Gallery, GalleryPhoto, Match, MatchResult, Standings, TeamBox, VenueId } from '../data/types.ts';
+import { isCalendarDate, validateBoxScore, validateGallery, validateMatches, validateStandings, type DataContext } from '../data/validate.ts';
+import { isPhotoUrl, photoIdOf, photoUrl } from '../gallery/paths.ts';
 import type { ChangeSet, Snapshot } from './datastore.ts';
 
 /**
@@ -226,12 +227,6 @@ export interface RescheduleInput extends Common {
   venue?: VenueId;
 }
 
-function isCalendarDate(text: string): boolean {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-  if (!m) return false;
-  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).toISOString().slice(0, 10) === text;
-}
-
 /** Gives a postponed game its new date, time and, if it moves, venue. */
 export function reschedule(snapshot: Snapshot, input: RescheduleInput, today: string): CommandResult {
   const match = snapshot.matches.find((m) => m.game === input.game);
@@ -255,4 +250,219 @@ export function reschedule(snapshot: Snapshot, input: RescheduleInput, today: st
     return x < y ? -1 : x > y ? 1 : 0;
   });
   return conclude(snapshot, today, matches, {}, `admin: ${match.game} rescheduled to ${input.date} ${input.time}`, input.comment);
+}
+
+/** Largest number of photos added in one change. */
+export const MAX_PHOTOS_PER_ADD = 100;
+
+/** A photo whose two files were stored beforehand: the ids putBlob returned and the size of the display file. */
+export interface UploadedPhoto {
+  display: string;
+  thumb: string;
+  w: number;
+  h: number;
+}
+
+export interface NewAlbumInput {
+  title: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** A played game the photos are of. */
+  game?: number;
+}
+
+export interface AddPhotosInput extends Common {
+  /** An existing album; exactly one of `album` and `newAlbum`. */
+  album?: string;
+  newAlbum?: NewAlbumInput;
+  photos: UploadedPhoto[];
+}
+
+export interface EditAlbumInput extends Common {
+  album: string;
+  title: string;
+  date: string;
+  /** The game the album belongs to, or null for none. */
+  game: number | null;
+  /** The photos that stay, in their new order: every photo of the album except those in `remove`. */
+  order: string[];
+  /** Absent: the first photo of `order`. */
+  cover?: string;
+  remove: string[];
+}
+
+export interface DeleteAlbumInput extends Common {
+  album: string;
+}
+
+const unknownAlbum = (album: string) => rejected(404, `album ${album.slice(0, 60)}: no such album`);
+
+/** Words of the title in lowercase ASCII letters and digits joined by hyphens, at most 40 characters; "album" if none. */
+export function albumSlug(title: string): string {
+  const words = title
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  let slug = '';
+  for (const word of words) {
+    const next = slug ? `${slug}-${word}` : word;
+    if (next.length > 40) {
+      if (!slug) slug = word.slice(0, 40);
+      break;
+    }
+    slug = next;
+  }
+  return slug || 'album';
+}
+
+/** "<date>-<slug>", with -2, -3… when an album already has that id; the suffix may shorten the slug. */
+function newAlbumId(date: string, title: string, gallery: Gallery): string {
+  const taken = new Set(gallery.albums.map((a) => a.id));
+  const slug = albumSlug(title);
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? '' : `-${n}`;
+    const id = `${date}-${slug.slice(0, 40 - suffix.length).replace(/-+$/, '')}${suffix}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+const photoFiles = (album: string, photo: string) => [photoUrl(album, photo, 'display'), photoUrl(album, photo, 'thumb')];
+
+/** The matches with the album linked to `game` and to no other game; `game` undefined unlinks it everywhere. */
+function linkAlbum(matches: readonly Match[], album: string, game: number | undefined): Match[] {
+  return matches.map((m) => {
+    if (m.game === game) return m.album === album ? m : { ...m, album };
+    if (m.album !== album) return m;
+    const unlinked = { ...m };
+    delete unlinked.album;
+    return unlinked;
+  });
+}
+
+/** Why the album cannot be linked to that game; undefined when it can. */
+function linkProblem(snapshot: Snapshot, album: string, game: number | undefined): CommandResult | undefined {
+  if (game === undefined) return undefined;
+  const match = snapshot.matches.find((m) => m.game === game);
+  if (!match) return unknownGame(game);
+  if (match.album !== undefined && match.album !== album) {
+    return rejected(422, `game ${game}: already has the album ${match.album}; unlink it there first`);
+  }
+  return undefined;
+}
+
+/** Checks the whole resulting gallery and schedule against the files the change leaves, and describes the change. */
+function concludeGallery(
+  snapshot: Snapshot,
+  today: string,
+  gallery: Gallery,
+  matches: Match[],
+  changes: Omit<ChangeSet, 'gallery' | 'matches'>,
+  message: string,
+  comment?: string,
+): CommandResult {
+  const removed = new Set(changes.removePhotos ?? []);
+  const files = [...snapshot.photoFiles.map((f) => f.path).filter((p) => !removed.has(p)), ...(changes.putPhotos ?? []).map((p) => p.path)];
+  const violations = [...validateGallery(gallery, { matches, files }), ...validateMatches(matches, context(snapshot, today))];
+  for (const album of gallery.albums) {
+    if (album.date > today) violations.push(`album ${album.id}: dated ${album.date}, after today (${today})`);
+  }
+  if (violations.length > 0) return rejected(422, ...violations);
+  const out: ChangeSet = { gallery, ...changes };
+  if (!sameMatches(matches, snapshot.matches)) out.matches = matches;
+  return { kind: 'changed', changes: out, message: withComment(message, comment) };
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Adds photos stored beforehand to an album, or to a new album created with them. */
+export function addPhotos(snapshot: Snapshot, input: AddPhotosInput, today: string): CommandResult {
+  if ((input.album === undefined) === (input.newAlbum === undefined)) return rejected(422, 'name either an existing album or a new one');
+  if (input.photos.length === 0) return rejected(422, 'no photos to add');
+  if (input.photos.length > MAX_PHOTOS_PER_ADD) return rejected(422, `at most ${MAX_PHOTOS_PER_ADD} photos can be added at once`);
+
+  const gallery = structuredClone(snapshot.gallery);
+  let album: Album;
+  let matches = snapshot.matches as Match[];
+  if (input.newAlbum) {
+    const { title, date, game } = input.newAlbum;
+    if (!isCalendarDate(date)) return rejected(422, `album: "${date.slice(0, 20)}" is not a date in the form YYYY-MM-DD`);
+    album = { id: newAlbumId(date, title.trim(), gallery), title: title.trim(), date, photos: [] };
+    const problem = linkProblem(snapshot, album.id, game);
+    if (problem) return problem;
+    gallery.albums.push(album);
+    if (game !== undefined) matches = linkAlbum(matches, album.id, game);
+  } else {
+    const found = gallery.albums.find((a) => a.id === input.album);
+    if (!found) return unknownAlbum(input.album!);
+    album = found;
+  }
+
+  const existing = new Set(album.photos.map((p) => p.id));
+  const putPhotos: { path: string; blob: string }[] = [];
+  const duplicates: string[] = [];
+  for (const photo of input.photos) {
+    const id = photoIdOf(photo.display);
+    if (existing.has(id)) {
+      duplicates.push(`photo ${id}: is already in the album ${album.id}`);
+      continue;
+    }
+    existing.add(id);
+    album.photos.push({ id, w: photo.w, h: photo.h } satisfies GalleryPhoto);
+    const [display, thumb] = photoFiles(album.id, id);
+    putPhotos.push({ path: display, blob: photo.display }, { path: thumb, blob: photo.thumb });
+  }
+  if (duplicates.length > 0) return rejected(422, ...duplicates);
+  album.cover ??= album.photos[0].id;
+
+  const added = plural(input.photos.length, 'photo');
+  const message = input.newAlbum ? `admin: gallery ${album.id} created with ${added}` : `admin: gallery ${album.id} +${added}`;
+  return concludeGallery(snapshot, today, gallery, matches, { putPhotos }, message, input.comment);
+}
+
+/** Renames, re-dates, relinks and reorders an album, chooses its cover and removes photos from it. */
+export function editAlbum(snapshot: Snapshot, input: EditAlbumInput, today: string): CommandResult {
+  const index = snapshot.gallery.albums.findIndex((a) => a.id === input.album);
+  if (index < 0) return unknownAlbum(input.album);
+  const current = snapshot.gallery.albums[index];
+
+  const ids = current.photos.map((p) => p.id);
+  const remove = new Set(input.remove);
+  const stays = ids.filter((id) => !remove.has(id));
+  const sameSet = input.order.length === stays.length && new Set(input.order).size === stays.length && input.order.every((id) => stays.includes(id));
+  if (input.remove.some((id) => !ids.includes(id)) || !sameSet) {
+    return rejected(422, `album ${current.id}: its photos changed meanwhile; reload and try again`);
+  }
+  if (!isCalendarDate(input.date)) return rejected(422, `album ${current.id}: "${input.date.slice(0, 20)}" is not a date in the form YYYY-MM-DD`);
+  const game = input.game ?? undefined;
+  const problem = linkProblem(snapshot, current.id, game);
+  if (problem) return problem;
+
+  const byId = new Map(current.photos.map((p) => [p.id, p]));
+  const photos = input.order.map((id) => byId.get(id)!);
+  const cover = input.cover ?? photos[0]?.id;
+  if (cover !== undefined && !input.order.includes(cover)) return rejected(422, `album ${current.id}: the cover must be one of the photos that stay`);
+
+  const album: Album = { id: current.id, title: input.title.trim(), date: input.date, photos };
+  if (cover !== undefined) album.cover = cover;
+  const gallery: Gallery = { albums: snapshot.gallery.albums.map((a, i) => (i === index ? album : a)) };
+  const matches = linkAlbum(snapshot.matches, current.id, game);
+  if (serializeGallery(gallery) === serializeGallery(snapshot.gallery) && sameMatches(matches, snapshot.matches)) return unchanged;
+
+  const removePhotos = input.remove.flatMap((id) => photoFiles(current.id, id));
+  const message = `admin: gallery ${current.id} edited${input.remove.length ? `, ${plural(input.remove.length, 'photo')} removed` : ''}`;
+  return concludeGallery(snapshot, today, gallery, matches, removePhotos.length ? { removePhotos } : {}, message, input.comment);
+}
+
+/** Removes an album with all its files and its link to a game. */
+export function deleteAlbum(snapshot: Snapshot, input: DeleteAlbumInput, today: string): CommandResult {
+  const album = snapshot.gallery.albums.find((a) => a.id === input.album);
+  if (!album) return unknownAlbum(input.album);
+
+  const gallery: Gallery = { albums: snapshot.gallery.albums.filter((a) => a !== album) };
+  const matches = linkAlbum(snapshot.matches, album.id, undefined);
+  // Every gallery file of the album folder, also one no photo refers to; anything else there makes the rules refuse the change.
+  const removePhotos = snapshot.photoFiles.map((f) => f.path).filter((p) => p.startsWith(`/photos/${album.id}/`) && isPhotoUrl(p));
+  return concludeGallery(snapshot, today, gallery, matches, removePhotos.length ? { removePhotos } : {}, `admin: gallery ${album.id} deleted`, input.comment);
 }

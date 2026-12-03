@@ -1,4 +1,11 @@
-import type { BoxScore, Match, Standings } from '../data/types.ts';
+import type { BoxScore, Gallery, Match, Standings } from '../data/types.ts';
+
+/** A published gallery file and the git id of its content, which equals that of an identical upload. */
+export interface PhotoFile {
+  /** Site address, e.g. '/photos/2026-11-30-derby/a1b2c3d4e5.jpg'. */
+  path: string;
+  oid: string;
+}
 
 /** Everything the admin commands need to know about the published data. */
 export interface Snapshot {
@@ -8,6 +15,9 @@ export interface Snapshot {
   boxScores: Record<number, BoxScore>;
   /** Published statistics files, e.g. '/stats/310.pdf'. */
   statsPaths: string[];
+  gallery: Gallery;
+  /** Every file under /photos. */
+  photoFiles: PhotoFile[];
   /** Opaque marker of the stored state, compared when saving. */
   version: string;
 }
@@ -20,6 +30,12 @@ export interface ChangeSet {
   putBoxScores?: BoxScore[];
   removeBoxScores?: number[];
   putStatsPdfs?: { game: number; content: Uint8Array }[];
+  /** The whole new gallery. */
+  gallery?: Gallery;
+  /** Gallery files whose content was stored earlier with putBlob: site address and the id putBlob returned. */
+  putPhotos?: { path: string; blob: string }[];
+  /** Site addresses of gallery files to delete. */
+  removePhotos?: string[];
 }
 
 /** The stored data changed after it was loaded. */
@@ -34,4 +50,9 @@ export interface DataStore {
   load(): Promise<Snapshot>;
   /** Atomically applies the changes if the stored version is still `expectedVersion`; otherwise throws VersionConflictError. */
   save(changes: ChangeSet, expectedVersion: string, message: string): Promise<{ version: string; url?: string }>;
+  /**
+   * Stores file content given as base64, without publishing it, and returns its git id for putPhotos.
+   * Content that no save ever refers to is discarded by the store in due course.
+   */
+  putBlob(base64: string): Promise<string>;
 }

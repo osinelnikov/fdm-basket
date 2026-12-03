@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { BOX_SCORES as SNAPSHOT_BOX_SCORES, MATCHES, STANDINGS, STATS_PATHS } from './fixtures/data.ts';
 import { serializeMatches } from '../src/data/serialize.ts';
-import type { BoxScore, Match, Standings } from '../src/data/types.ts';
+import type { BoxScore, Gallery, Match, Standings } from '../src/data/types.ts';
 import {
+  MAX_PHOTOS_PER_ADD,
+  addPhotos,
+  albumSlug,
+  deleteAlbum,
+  editAlbum,
   postpone,
   replaceStandings,
   reschedule,
@@ -31,6 +36,8 @@ function snapshot(change?: (matches: Match[]) => void): Snapshot {
     standings: structuredClone(STANDINGS),
     boxScores: structuredClone(BOX_SCORES),
     statsPaths: [...STATS_PATHS],
+    gallery: { albums: [] },
+    photoFiles: [],
     version: '1',
   };
 }
@@ -409,5 +416,185 @@ describe('reschedule', () => {
 
   it('answers 404 for an unknown game', () => {
     expect(violationsOf(reschedule(snapshot(), { game: 999, date: '2026-12-05', time: '21:00' }, TODAY), 404)).toHaveLength(1);
+  });
+});
+
+describe('gallery', () => {
+  const ALBUM = '2026-10-21-fdm-b-perignano';
+  const sha = (n: number) => n.toString(16).padStart(2, '0').repeat(20);
+  /** A photo uploaded with display and thumbnail content ids; its id is the first ten digits of the display id. */
+  const upload = (n: number, w = 1600, h = 1067) => ({ display: sha(n), thumb: sha(n + 100), w, h });
+  const files = (album: string, ...ids: string[]) =>
+    ids.flatMap((id) => [`/photos/${album}/${id}.jpg`, `/photos/${album}/${id}.thumb.jpg`]).map((path) => ({ path, oid: sha(7) }));
+  const P1 = sha(1).slice(0, 10);
+  const P2 = sha(2).slice(0, 10);
+  const P3 = sha(3).slice(0, 10);
+
+  /** The snapshot with one album of three photos linked to game 306. */
+  function withAlbum(): Snapshot {
+    const s = snapshot((matches) => {
+      find(matches, 306).album = ALBUM;
+    });
+    const gallery: Gallery = {
+      albums: [
+        {
+          id: ALBUM,
+          title: 'FDM B – Perignano',
+          date: '2026-10-21',
+          cover: P1,
+          photos: [{ id: P1, w: 1600, h: 1067 }, { id: P2, w: 1067, h: 1600 }, { id: P3, w: 1600, h: 900 }],
+        },
+      ],
+    };
+    return { ...s, gallery, photoFiles: files(ALBUM, P1, P2, P3) };
+  }
+
+  const edit = { album: ALBUM, title: 'FDM B – Perignano', date: '2026-10-21', game: 306, order: [P1, P2, P3], remove: [] as string[] };
+
+  describe('albumSlug', () => {
+    it('keeps lowercase ASCII words joined by hyphens, at most 40 characters', () => {
+      expect(albumSlug('Derby FDM “A” – FDM “B”!')).toBe('derby-fdm-a-fdm-b');
+      expect(albumSlug('Città di Forte dei Marmi, Perché')).toBe('citta-di-forte-dei-marmi-perche');
+      expect(albumSlug('one two three four five six seven eight nine')).toBe('one-two-three-four-five-six-seven-eight');
+      expect(albumSlug('x'.repeat(50))).toBe('x'.repeat(40));
+      expect(albumSlug('Дерби 🏀')).toBe('album');
+    });
+  });
+
+  describe('addPhotos', () => {
+    it('creates an album named after date and title, with the first photo as cover, linked to its game', () => {
+      const before = snapshot();
+      const { changes, message } = changed(
+        addPhotos(before, { newAlbum: { title: ' FDM B – Perignano ', date: '2026-10-21', game: 306 }, photos: [upload(1), upload(2, 1067, 1600)] }, TODAY),
+      );
+      expect(changes.gallery).toEqual({
+        albums: [{ id: ALBUM, title: 'FDM B – Perignano', date: '2026-10-21', cover: P1, photos: [{ id: P1, w: 1600, h: 1067 }, { id: P2, w: 1067, h: 1600 }] }],
+      });
+      expect(changes.putPhotos).toEqual([
+        { path: `/photos/${ALBUM}/${P1}.jpg`, blob: sha(1) },
+        { path: `/photos/${ALBUM}/${P1}.thumb.jpg`, blob: sha(101) },
+        { path: `/photos/${ALBUM}/${P2}.jpg`, blob: sha(2) },
+        { path: `/photos/${ALBUM}/${P2}.thumb.jpg`, blob: sha(102) },
+      ]);
+      expect(changedGames(before, changes)).toEqual([306]);
+      expect(find(changes.matches!, 306).album).toBe(ALBUM);
+      expect(message).toBe(`admin: gallery ${ALBUM} created with 2 photos`);
+    });
+
+    it('gives a second album with the same date and title the next free id', () => {
+      const { changes } = changed(addPhotos(withAlbum(), { newAlbum: { title: 'FDM B - Perignano', date: '2026-10-21' }, photos: [upload(4)] }, TODAY));
+      expect(changes.gallery!.albums.map((a) => a.id)).toEqual([ALBUM, `${ALBUM}-2`]);
+      expect(changes.matches).toBeUndefined();
+    });
+
+    it('appends photos to an existing album and keeps its order and cover', () => {
+      const { changes, message } = changed(addPhotos(withAlbum(), { album: ALBUM, photos: [upload(4)] }, TODAY));
+      const album = changes.gallery!.albums[0];
+      expect(album.photos.map((p) => p.id)).toEqual([P1, P2, P3, sha(4).slice(0, 10)]);
+      expect(album.cover).toBe(P1);
+      expect(changes.removePhotos).toBeUndefined();
+      expect(message).toBe(`admin: gallery ${ALBUM} +1 photo`);
+    });
+
+    it('rejects a photo already in the album and the same photo twice in one upload', () => {
+      expect(violationsOf(addPhotos(withAlbum(), { album: ALBUM, photos: [upload(4), upload(2)] }, TODAY), 422)).toEqual([`photo ${P2}: is already in the album ${ALBUM}`]);
+      expect(violationsOf(addPhotos(withAlbum(), { album: ALBUM, photos: [upload(5), upload(5)] }, TODAY), 422)).toHaveLength(1);
+    });
+
+    it('answers 404 for an unknown album or game', () => {
+      expect(violationsOf(addPhotos(withAlbum(), { album: '2026-01-01-none', photos: [upload(4)] }, TODAY), 404)).toHaveLength(1);
+      expect(violationsOf(addPhotos(snapshot(), { newAlbum: { title: 'X', date: '2026-10-21', game: 999 }, photos: [upload(4)] }, TODAY), 404)).toHaveLength(1);
+    });
+
+    it('rejects a game that has no result or already has another album', () => {
+      expect(violationsOf(addPhotos(snapshot(), { newAlbum: { title: 'X', date: '2026-10-21', game: 321 }, photos: [upload(4)] }, TODAY), 422))
+        .toContainEqual(expect.stringContaining('game 321: has an album but no result'));
+      expect(violationsOf(addPhotos(withAlbum(), { newAlbum: { title: 'X', date: '2026-10-21', game: 306 }, photos: [upload(4)] }, TODAY), 422))
+        .toEqual([`game 306: already has the album ${ALBUM}; unlink it there first`]);
+    });
+
+    it('rejects an empty title, a date after today, a photo larger than the site shows, and no or too many photos', () => {
+      expect(violationsOf(addPhotos(snapshot(), { newAlbum: { title: '  ', date: '2026-10-21' }, photos: [upload(4)] }, TODAY), 422))
+        .toContainEqual(expect.stringContaining('title must be non-empty'));
+      expect(violationsOf(addPhotos(snapshot(), { newAlbum: { title: 'X', date: '2026-11-13' }, photos: [upload(4)] }, TODAY), 422))
+        .toContainEqual(expect.stringContaining('dated 2026-11-13, after today'));
+      expect(violationsOf(addPhotos(withAlbum(), { album: ALBUM, photos: [upload(4, 1601, 900)] }, TODAY), 422)).toContainEqual(expect.stringContaining('size 1601×900'));
+      expect(violationsOf(addPhotos(withAlbum(), { album: ALBUM, photos: [] }, TODAY), 422)).toEqual(['no photos to add']);
+      const many = Array.from({ length: MAX_PHOTOS_PER_ADD + 1 }, (_, i) => upload(i + 10));
+      expect(violationsOf(addPhotos(withAlbum(), { album: ALBUM, photos: many }, TODAY), 422)).toEqual(['at most 100 photos can be added at once']);
+      expect(violationsOf(addPhotos(withAlbum(), { photos: [upload(4)] }, TODAY), 422)).toEqual(['name either an existing album or a new one']);
+    });
+  });
+
+  describe('editAlbum', () => {
+    it('reorders the photos and picks the cover', () => {
+      const { changes, message } = changed(editAlbum(withAlbum(), { ...edit, order: [P3, P1, P2], cover: P2 }, TODAY));
+      expect(changes.gallery!.albums[0]).toMatchObject({ cover: P2, photos: [{ id: P3 }, { id: P1 }, { id: P2 }] });
+      expect(changes.matches).toBeUndefined();
+      expect(changes.removePhotos).toBeUndefined();
+      expect(message).toBe(`admin: gallery ${ALBUM} edited`);
+    });
+
+    it('removes photos with their files; removing the cover makes the first remaining photo the cover', () => {
+      const { changes, message } = changed(editAlbum(withAlbum(), { ...edit, order: [P3, P2], remove: [P1] }, TODAY));
+      expect(changes.gallery!.albums[0]).toMatchObject({ cover: P3, photos: [{ id: P3 }, { id: P2 }] });
+      expect(changes.removePhotos).toEqual([`/photos/${ALBUM}/${P1}.jpg`, `/photos/${ALBUM}/${P1}.thumb.jpg`]);
+      expect(message).toBe(`admin: gallery ${ALBUM} edited, 1 photo removed`);
+    });
+
+    it('keeps an album without photos and without a cover', () => {
+      const { changes } = changed(editAlbum(withAlbum(), { ...edit, order: [], remove: [P1, P2, P3] }, TODAY));
+      expect(changes.gallery!.albums[0].photos).toEqual([]);
+      expect(changes.gallery!.albums[0]).not.toHaveProperty('cover');
+      expect(changes.removePhotos).toHaveLength(6);
+    });
+
+    it('renames and re-dates the album but keeps its id', () => {
+      const { changes } = changed(editAlbum(withAlbum(), { ...edit, title: 'Derby', date: '2026-10-20' }, TODAY));
+      expect(changes.gallery!.albums[0]).toMatchObject({ id: ALBUM, title: 'Derby', date: '2026-10-20' });
+    });
+
+    it('moves the link to another game or removes it', () => {
+      const before = withAlbum();
+      const moved = changed(editAlbum(before, { ...edit, game: 304 }, TODAY)).changes;
+      expect(changedGames(before, moved).sort()).toEqual([304, 306]);
+      expect(find(moved.matches!, 304).album).toBe(ALBUM);
+      expect(find(moved.matches!, 306)).not.toHaveProperty('album');
+      const unlinked = changed(editAlbum(before, { ...edit, game: null }, TODAY)).changes;
+      expect(changedGames(before, unlinked)).toEqual([306]);
+      expect(find(unlinked.matches!, 306)).not.toHaveProperty('album');
+    });
+
+    it('rejects an order that does not list exactly the photos that stay', () => {
+      const stale = `album ${ALBUM}: its photos changed meanwhile; reload and try again`;
+      expect(violationsOf(editAlbum(withAlbum(), { ...edit, order: [P1, P2] }, TODAY), 422)).toEqual([stale]);
+      expect(violationsOf(editAlbum(withAlbum(), { ...edit, order: [P1, P2, P2] }, TODAY), 422)).toEqual([stale]);
+      expect(violationsOf(editAlbum(withAlbum(), { ...edit, order: [P2, P3], remove: ['ffffffffff'] }, TODAY), 422)).toEqual([stale]);
+      expect(violationsOf(editAlbum(withAlbum(), { ...edit, order: [P2, P3], remove: [P1], cover: P1 }, TODAY), 422))
+        .toEqual([`album ${ALBUM}: the cover must be one of the photos that stay`]);
+    });
+
+    it('rejects a game without a result, answers 404 for an unknown album, and reports no change as unchanged', () => {
+      expect(violationsOf(editAlbum(withAlbum(), { ...edit, game: 321 }, TODAY), 422)).toContainEqual(expect.stringContaining('game 321: has an album but no result'));
+      expect(violationsOf(editAlbum(withAlbum(), { ...edit, album: '2026-01-01-none' }, TODAY), 404)).toHaveLength(1);
+      expect(editAlbum(withAlbum(), edit, TODAY)).toEqual({ kind: 'unchanged' });
+      expect(editAlbum(withAlbum(), { ...edit, title: ' FDM B – Perignano ' }, TODAY)).toEqual({ kind: 'unchanged' });
+    });
+  });
+
+  describe('deleteAlbum', () => {
+    it('removes the album, every gallery file of its folder and its game link', () => {
+      const before = withAlbum();
+      before.photoFiles.push({ path: `/photos/${ALBUM}/ffffffffff.jpg`, oid: sha(9) });
+      const { changes, message } = changed(deleteAlbum(before, { album: ALBUM }, TODAY));
+      expect(changes.gallery).toEqual({ albums: [] });
+      expect(changes.removePhotos).toEqual(before.photoFiles.map((f) => f.path));
+      expect(changedGames(before, changes)).toEqual([306]);
+      expect(message).toBe(`admin: gallery ${ALBUM} deleted`);
+    });
+
+    it('answers 404 for an unknown album', () => {
+      expect(violationsOf(deleteAlbum(withAlbum(), { album: '2026-01-01-none' }, TODAY), 404)).toHaveLength(1);
+    });
   });
 });

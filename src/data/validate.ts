@@ -1,4 +1,5 @@
-import type { BoxScore, Match, MonthTheme, ShotLine, StatLine, Standings, Team, TeamBox, TeamId, Venue, VenueId } from './types.ts';
+import { ALBUM_ID, MAX_DISPLAY_SIDE, PHOTO_ID, photoUrl } from '../gallery/paths.ts';
+import type { BoxScore, Gallery, Match, MonthTheme, ShotLine, StatLine, Standings, Team, TeamBox, TeamId, Venue, VenueId } from './types.ts';
 
 /**
  * Data rules shared by the tests and by whatever writes the data files.
@@ -83,7 +84,7 @@ export function validateMatches(matches: readonly Match[], ctx: DataContext): st
 
 function validateResult(m: Match, ctx: DataContext, out: string[]) {
   const r = m.result;
-  if (m.postponed && (r || m.video || m.stats)) out.push(`game ${m.game}: a postponed game has no result, video or statistics`);
+  if (m.postponed && (r || m.video || m.stats || m.album)) out.push(`game ${m.game}: a postponed game has no result, video, statistics or album`);
   if (!r) return;
   if (!isCount(r.home) || !isCount(r.away)) {
     out.push(`game ${m.game}: final score ${r.home}–${r.away} must be whole numbers, not negative`);
@@ -107,6 +108,7 @@ function validateMedia(m: Match, ctx: DataContext, out: string[]) {
   if (!m.result) {
     if (m.video !== undefined) out.push(`game ${m.game}: has a video but no result`);
     if (m.stats) out.push(`game ${m.game}: has statistics but no result`);
+    if (m.album !== undefined) out.push(`game ${m.game}: has an album but no result`);
   }
   if (m.video !== undefined) {
     let url: URL | undefined;
@@ -328,4 +330,76 @@ export function validateBoxScore(box: BoxScore, match: Match | undefined): strin
   }
 
   return [...new Set(found)];
+}
+
+/** What the gallery is checked against besides itself. */
+export interface GalleryContext {
+  matches: readonly Match[];
+  /** Every published file under /photos, e.g. '/photos/2026-11-30-derby/a1b2c3d4e5.jpg'. */
+  files: readonly string[];
+}
+
+const MAX_ALBUM_TITLE = 100;
+
+export function isCalendarDate(text: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return false;
+  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).toISOString().slice(0, 10) === text;
+}
+
+/**
+ * Checks the albums, their published files and the games they are linked to: every photo has its display
+ * file and thumbnail, no other file lies under /photos, and every game's album exists and has no other game.
+ */
+export function validateGallery(gallery: Gallery, ctx: GalleryContext): string[] {
+  const out: string[] = [];
+  const expected = new Set<string>();
+
+  const albumIds = new Set<string>();
+  for (const album of gallery.albums) {
+    const subject = `album ${String(album.id).slice(0, 60)}`;
+    if (typeof album.id !== 'string' || !ALBUM_ID.test(album.id)) out.push(`${subject}: id must be YYYY-MM-DD-slug of lowercase letters, digits and hyphens`);
+    if (albumIds.has(album.id)) out.push(`${subject}: id is used more than once`);
+    albumIds.add(album.id);
+
+    const title = typeof album.title === 'string' ? album.title : '';
+    if (title.trim() === '' || title !== title.trim()) out.push(`${subject}: title must be non-empty text without leading or trailing spaces`);
+    if (title.length > MAX_ALBUM_TITLE) out.push(`${subject}: title is longer than ${MAX_ALBUM_TITLE} characters`);
+    if (/[\u0000-\u001f\u007f]/.test(title)) out.push(`${subject}: title contains control characters`);
+    if (typeof album.date !== 'string' || !isCalendarDate(album.date)) out.push(`${subject}: date "${String(album.date).slice(0, 20)}" is not a date YYYY-MM-DD`);
+
+    const photoIds = new Set<string>();
+    for (const photo of album.photos) {
+      const at = `${subject}: photo ${String(photo.id).slice(0, 20)}`;
+      if (typeof photo.id !== 'string' || !PHOTO_ID.test(photo.id)) out.push(`${at}: id must be ten lowercase hex digits`);
+      if (photoIds.has(photo.id)) out.push(`${at}: id is used more than once`);
+      photoIds.add(photo.id);
+      const sides = [photo.w, photo.h];
+      if (!sides.every((n) => Number.isInteger(n) && n >= 1 && n <= MAX_DISPLAY_SIDE)) {
+        out.push(`${at}: size ${photo.w}×${photo.h} must be whole pixels from 1 to ${MAX_DISPLAY_SIDE}`);
+      }
+      expected.add(photoUrl(album.id, photo.id, 'display'));
+      expected.add(photoUrl(album.id, photo.id, 'thumb'));
+    }
+
+    if (album.photos.length === 0 && album.cover !== undefined) out.push(`${subject}: an album without photos has no cover`);
+    if (album.photos.length > 0 && (album.cover === undefined || !photoIds.has(album.cover))) {
+      out.push(`${subject}: cover must be one of its photos`);
+    }
+  }
+
+  const files = new Set(ctx.files);
+  for (const path of expected) if (!files.has(path)) out.push(`${path}: file is missing`);
+  for (const path of ctx.files) if (!expected.has(path)) out.push(`${path}: file belongs to no photo of the gallery`);
+
+  const linked = new Map<string, number>();
+  for (const m of ctx.matches) {
+    if (m.album === undefined) continue;
+    if (!albumIds.has(m.album)) out.push(`game ${m.game}: album "${String(m.album).slice(0, 60)}" does not exist`);
+    const other = linked.get(m.album);
+    if (other !== undefined) out.push(`album ${m.album}: linked to games ${other} and ${m.game}, at most one is allowed`);
+    else linked.set(m.album, m.game);
+  }
+
+  return out;
 }

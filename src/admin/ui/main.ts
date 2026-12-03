@@ -6,6 +6,9 @@ import { lastResult, postponedGames } from '../eligible.ts';
 import { formatResult, gameLabel, shortDate } from '../preview.ts';
 import { postponeAction } from './postpone.ts';
 import { scoreAction } from './score.ts';
+import { galleryAddAction } from './gallery-add.ts';
+import { galleryDeleteAction } from './gallery-delete.ts';
+import { galleryEditAction } from './gallery-edit.ts';
 import { ActionDialog, showExpired, type ActionSpec, type App } from './shell.ts';
 import { standingsAction } from './standings.ts';
 import { statsAction } from './stats.ts';
@@ -22,6 +25,9 @@ const ACTIONS: Record<ActionId, () => ActionSpec> = {
   stats: statsAction,
   standings: standingsAction,
   postpone: postponeAction,
+  galleryAdd: galleryAddAction,
+  galleryEdit: galleryEditAction,
+  galleryDelete: galleryDeleteAction,
 };
 
 const statusEl = document.querySelector<HTMLElement>('#status')!;
@@ -34,6 +40,8 @@ let app: App | undefined;
 function renderStatus(state: AdminState) {
   const last = lastResult(state.matches);
   const postponed = postponedGames(state.matches);
+  const albums = state.gallery.albums.length;
+  const photos = state.gallery.albums.reduce((n, a) => n + a.photos.length, 0);
   statusEl.removeAttribute('aria-busy');
   statusEl.innerHTML = `<dl class="cp-facts">
       <div><dt>Signed in as</dt><dd>${esc(state.email)}</dd></div>
@@ -41,6 +49,7 @@ function renderStatus(state: AdminState) {
       <div><dt>Last result</dt><dd>${last ? `${esc(gameLabel(last))} · <b>${esc(formatResult(last.result))}</b>` : '—'}</dd></div>
       <div><dt>Standings</dt><dd>${esc(state.standings.source)}</dd></div>
       <div><dt>Postponed</dt><dd>${postponed.length ? postponed.map((m) => esc(gameLabel(m))).join('<br>') : 'none'}</dd></div>
+      <div><dt>Gallery</dt><dd>${albums} album${albums === 1 ? '' : 's'}, ${photos} photo${photos === 1 ? '' : 's'}</dd></div>
     </dl>`;
 }
 

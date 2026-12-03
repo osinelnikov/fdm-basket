@@ -3,9 +3,26 @@ import { MAX_BODY_BYTES as SERVER_MAX_BODY_BYTES } from '../functions/_lib/handl
 import { BOX_SCORES, MATCHES } from './fixtures/data.ts';
 import type { BoxScore } from '../src/data/types.ts';
 import { normalizeVideo } from '../src/admin/commands.ts';
-import { MAX_BODY_BYTES, MAX_PDF_BYTES, bodySize, readOutcome, safeCommitUrl, toBase64 } from '../src/admin/api.ts';
+import { MAX_BODY_BYTES, MAX_PDF_BYTES, bodySize, isAdminState, readOutcome, safeCommitUrl, toBase64 } from '../src/admin/api.ts';
+import { MAX_PHOTO_BYTES } from '../src/gallery/paths.ts';
 import { decodeDraft, encodeDraft } from '../src/admin/draft.ts';
-import { NONE, formatResult, gameLabel, postponeChanges, rescheduleChanges, scoreChanges, statsChanges, videoChanges } from '../src/admin/preview.ts';
+import {
+  NONE,
+  albumLabel,
+  albumsNewestFirst,
+  formatResult,
+  galleryAddChanges,
+  galleryDeleteChanges,
+  galleryEditChanges,
+  gameLabel,
+  postponeChanges,
+  rescheduleChanges,
+  scoreChanges,
+  statsChanges,
+  videoChanges,
+} from '../src/admin/preview.ts';
+import { fitSize } from '../src/admin/photos.ts';
+import type { Album } from '../src/data/types.ts';
 import { summarizeBoxScore } from '../src/admin/stats-check.ts';
 
 const box310 = BOX_SCORES[310];
@@ -55,7 +72,22 @@ describe('answers of the admin API', () => {
   });
 });
 
+describe('state of the admin API', () => {
+  const state = { email: 'a@b.c', today: '2026-11-12', version: '1', matches: [], standings: {}, boxScoreGames: [], statsPaths: [], gallery: { albums: [] }, photoFiles: [] };
+
+  it('needs the gallery and its files', () => {
+    expect(isAdminState(state)).toBe(true);
+    expect(isAdminState({ ...state, gallery: undefined })).toBe(false);
+    expect(isAdminState({ ...state, gallery: {} })).toBe(false);
+    expect(isAdminState({ ...state, photoFiles: undefined })).toBe(false);
+  });
+});
+
 describe('request size', () => {
+  it('fits the largest accepted photo file into one request', () => {
+    expect(bodySize(JSON.stringify({ data: toBase64(new Uint8Array(MAX_PHOTO_BYTES)) }))).toBeLessThanOrEqual(SERVER_MAX_BODY_BYTES);
+  });
+
   it('uses the limit of the server', () => {
     expect(MAX_BODY_BYTES).toBe(SERVER_MAX_BODY_BYTES);
   });
@@ -77,6 +109,8 @@ describe('draft kept while signing in again', () => {
   it('comes back as it was stored', () => {
     const draft = { action: 'score' as const, values: { game: '315', home: '35', p4h: '', removeBoxScore: true, comment: 'typo' } };
     expect(decodeDraft(encodeDraft(draft))).toEqual(draft);
+    const edit = { action: 'galleryEdit' as const, values: { album: '2026-11-30-derby', order: 'bbbbbbbbbb,aaaaaaaaaa', remove: '', cover: 'aaaaaaaaaa' } };
+    expect(decodeDraft(encodeDraft(edit))).toEqual(edit);
   });
 
   it('is ignored when missing or damaged', () => {
@@ -158,5 +192,69 @@ describe('box score read from a PDF', () => {
     const periods = match(310);
     periods.result!.periods = [[17, 13], [22, 15], [19, 13], [14, 16]];
     expect(summarizeBoxScore(box, periods).problem).toMatch(/period scores differ/);
+  });
+});
+
+describe('photo sizes', () => {
+  it('fits the longer side into the limit, keeping the proportions, and never enlarges', () => {
+    expect(fitSize(4000, 3000, 1600)).toEqual({ w: 1600, h: 1200 });
+    expect(fitSize(3024, 4032, 1600)).toEqual({ w: 1200, h: 1600 });
+    expect(fitSize(1600, 1067, 480)).toEqual({ w: 480, h: 320 });
+    expect(fitSize(800, 600, 1600)).toEqual({ w: 800, h: 600 });
+    expect(fitSize(10000, 10, 1600)).toEqual({ w: 1600, h: 2 });
+    expect(fitSize(100000, 1, 1600)).toEqual({ w: 1600, h: 1 });
+  });
+});
+
+describe('preview of gallery changes', () => {
+  const album = (): Album => ({
+    id: '2026-11-30-derby',
+    title: 'Derby',
+    date: '2026-11-30',
+    cover: 'aaaaaaaaaa',
+    photos: [{ id: 'aaaaaaaaaa', w: 1600, h: 1067 }, { id: 'bbbbbbbbbb', w: 1067, h: 1600 }, { id: 'cccccccccc', w: 1600, h: 900 }],
+  });
+  const derby = match(402);
+  const ids = ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc'];
+
+  it('names albums newest first with their date and photo count', () => {
+    const older = { ...album(), id: '2026-10-01-a', date: '2026-10-01', photos: [album().photos[0]] };
+    expect(albumsNewestFirst([older, album()]).map((a) => a.id)).toEqual(['2026-11-30-derby', '2026-10-01-a']);
+    expect(albumLabel(album())).toBe('Mon, 30 Nov 2026 · Derby (3 photos)');
+    expect(albumLabel(older)).toBe('Thu, 1 Oct 2026 · Derby (1 photo)');
+  });
+
+  it('shows a new album with its title, date, game and photos, or the new count of an existing one', () => {
+    expect(galleryAddChanges(undefined, 2, { title: 'Derby', date: '2026-11-30', game: derby })).toEqual([
+      { label: 'Album', before: NONE, after: 'Derby' },
+      { label: 'Date', before: NONE, after: 'Mon, 30 Nov 2026' },
+      { label: 'Game', before: NONE, after: gameLabel(derby) },
+      { label: 'Photos', before: NONE, after: '2 photos' },
+    ]);
+    expect(galleryAddChanges(album(), 1)).toEqual([{ label: 'Photos', before: '3 photos', after: '4 photos' }]);
+  });
+
+  it('shows only what an edit changes', () => {
+    const same = { title: 'Derby', date: '2026-11-30', game: undefined, order: ids, removed: 0 };
+    expect(galleryEditChanges(album(), undefined, same)).toEqual([]);
+    expect(galleryEditChanges(album(), undefined, { ...same, order: ['cccccccccc', 'aaaaaaaaaa', 'bbbbbbbbbb'], cover: 'aaaaaaaaaa' })).toEqual([
+      { label: 'Order', before: 'as published', after: 'changed' },
+    ]);
+    // Without a cover chosen the first photo becomes the cover, as the server does it.
+    expect(galleryEditChanges(album(), undefined, { ...same, order: ['cccccccccc', 'aaaaaaaaaa', 'bbbbbbbbbb'] })).toContainEqual({ label: 'Cover', before: 'photo 1', after: 'photo 1' });
+    expect(galleryEditChanges(album(), derby, { ...same, title: ' Derby A–B ', order: ['bbbbbbbbbb', 'cccccccccc'], removed: 1 })).toEqual([
+      { label: 'Title', before: 'Derby', after: 'Derby A–B' },
+      { label: 'Game', before: gameLabel(derby), after: NONE },
+      { label: 'Photos', before: '3 photos', after: '2 photos (1 removed)' },
+      { label: 'Cover', before: 'photo 1 (removed)', after: 'photo 1' },
+    ]);
+    expect(galleryEditChanges(album(), undefined, { ...same, cover: 'cccccccccc' })).toEqual([{ label: 'Cover', before: 'photo 1', after: 'photo 3' }]);
+  });
+
+  it('shows the album and its game going away on deletion', () => {
+    expect(galleryDeleteChanges(album(), derby)).toEqual([
+      { label: 'Album', before: 'Derby (3 photos)', after: NONE },
+      { label: 'Game', before: gameLabel(derby), after: NONE },
+    ]);
   });
 });

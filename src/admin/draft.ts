@@ -3,7 +3,7 @@
  * after the Cloudflare Access session expired, and restored after the reload.
  */
 
-export const ACTIONS = ['score', 'video', 'stats', 'standings', 'postpone'] as const;
+export const ACTIONS = ['score', 'video', 'stats', 'standings', 'postpone', 'galleryAdd', 'galleryEdit', 'galleryDelete'] as const;
 export type ActionId = (typeof ACTIONS)[number];
 
 export interface Draft {

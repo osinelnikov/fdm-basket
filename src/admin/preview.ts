@@ -1,5 +1,5 @@
 import { VENUES } from '../data/fixtures.ts';
-import type { Match, MatchResult, VenueId } from '../data/types.ts';
+import type { Album, Match, MatchResult, VenueId } from '../data/types.ts';
 import { formatDate } from '../ui/format.ts';
 
 /** "Before → after" lines that the admin page shows before saving; every helper is pure. */
@@ -68,4 +68,76 @@ export function rescheduleChanges(match: Match, date: string, time: string, venu
     { label: 'Time', before: match.time, after: time || NONE },
     { label: 'Venue', before: venueName(match.venue), after: venueName(venue) },
   ]);
+}
+
+const photoCount = (n: number) => `${n} photo${n === 1 ? '' : 's'}`;
+
+/** One line naming an album for the pickers, e.g. "Sun, 30 Nov 2026 · Derby (12 photos)". */
+export const albumLabel = (album: Album): string => `${shortDate(album.date)} · ${album.title} (${photoCount(album.photos.length)})`;
+
+/** Albums newest first, as the pickers list them. */
+export const albumsNewestFirst = (albums: readonly Album[]): Album[] =>
+  [...albums].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+const gameName = (match: Match | undefined) => (match ? gameLabel(match) : NONE);
+
+/** Adding photos: to a new album (its title, date and game) or to an existing one. */
+export function galleryAddChanges(album: Album | undefined, added: number, newAlbum?: { title: string; date: string; game?: Match }): Change[] {
+  if (!album) {
+    return [
+      { label: 'Album', before: NONE, after: newAlbum?.title || NONE },
+      ...changed([
+        { label: 'Date', before: NONE, after: newAlbum?.date ? shortDate(newAlbum.date) : NONE },
+        { label: 'Game', before: NONE, after: gameName(newAlbum?.game) },
+      ]),
+      { label: 'Photos', before: NONE, after: photoCount(added) },
+    ];
+  }
+  return changed([{ label: 'Photos', before: photoCount(album.photos.length), after: photoCount(album.photos.length + added) }]);
+}
+
+export interface AlbumEdit {
+  title: string;
+  date: string;
+  game?: Match;
+  order: string[];
+  cover?: string;
+  removed: number;
+}
+
+/** Editing an album: only what differs from the published album. */
+export function galleryEditChanges(album: Album, linked: Match | undefined, edit: AlbumEdit): Change[] {
+  const kept = album.photos.map((p) => p.id).filter((id) => edit.order.includes(id));
+  const cover = edit.cover ?? edit.order[0];
+  // The cover is named by its place: in the published album before, in the new order after.
+  const coverLine: Change[] =
+    cover === album.cover
+      ? []
+      : [
+          {
+            label: 'Cover',
+            before: album.cover
+              ? `photo ${album.photos.findIndex((p) => p.id === album.cover) + 1}${edit.order.includes(album.cover) ? '' : ' (removed)'}`
+              : NONE,
+            after: cover ? `photo ${edit.order.indexOf(cover) + 1}` : NONE,
+          },
+        ];
+  return [
+    ...changed([
+      { label: 'Title', before: album.title, after: edit.title.trim() },
+      { label: 'Date', before: shortDate(album.date), after: edit.date ? shortDate(edit.date) : NONE },
+      { label: 'Game', before: gameName(linked), after: gameName(edit.game) },
+      { label: 'Photos', before: photoCount(album.photos.length), after: edit.removed ? `${photoCount(edit.order.length)} (${edit.removed} removed)` : photoCount(edit.order.length) },
+      { label: 'Order', before: 'as published', after: kept.join(',') === edit.order.join(',') ? 'as published' : 'changed' },
+    ]),
+    ...coverLine,
+  ];
+}
+
+/** Deleting an album. */
+export function galleryDeleteChanges(album: Album, linked: Match | undefined): Change[] {
+  return [
+    { label: 'Album', before: `${album.title} (${photoCount(album.photos.length)})`, after: NONE },
+    ...(linked ? [{ label: 'Game', before: gameName(linked), after: NONE }] : []),
+  ];
 }

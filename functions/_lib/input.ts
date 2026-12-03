@@ -1,4 +1,8 @@
+import { MAX_PHOTOS_PER_ADD } from '../../src/admin/commands.ts';
 import type {
+  AddPhotosInput,
+  DeleteAlbumInput,
+  EditAlbumInput,
   PostponeInput,
   ReplaceStandingsInput,
   RescheduleInput,
@@ -7,6 +11,7 @@ import type {
   SetVideoInput,
 } from '../../src/admin/commands.ts';
 import type { BoxScore, MatchResult, Standings, VenueId } from '../../src/data/types.ts';
+import { ALBUM_ID, MAX_PHOTO_BYTES, PHOTO_ID } from '../../src/gallery/paths.ts';
 
 /**
  * Checks the shape of request bodies before any domain rule runs: field names, types, whole numbers,
@@ -200,3 +205,56 @@ export const parseReschedule = (body: unknown) =>
     object<RescheduleInput>({ game, date: string(10), time: string(5) }, { venue: string(20) as Parser<VenueId>, comment }),
     body,
   );
+
+const albumId = string(60, ALBUM_ID, 'an album id');
+const photoId = string(10, PHOTO_ID, 'a photo id');
+const blobId = string(40, /^[0-9a-f]{40}$/, 'a stored content id');
+/** At most a few thousand photos fit in the site anyway. */
+const MAX_ALBUM_PHOTOS = 5000;
+
+const nullableGame: Parser<number | null> = (value, at, problems) => (value === null ? null : integer(value, at, problems));
+
+/**
+ * Base64 of a JPEG: the first bytes FF D8 FF read "/9j/". The string is checked and passed on as it is,
+ * never decoded: decoding a photo would cost more processor time than a request may use.
+ */
+const jpegBase64: Parser<string> = (value, at, problems) => {
+  const max = Math.ceil(MAX_PHOTO_BYTES / 3) * 4;
+  const before = problems.length;
+  const text = string(max, /^[A-Za-z0-9+/]*={0,2}$/, 'base64')(value, at, problems);
+  if (problems.length > before) return '';
+  if (text.length % 4 !== 0) problems.push(`${describeAt(at)}: expected base64`);
+  else if (!text.startsWith('/9j/')) problems.push(`${describeAt(at)}: expected a JPEG file`);
+  return text;
+};
+
+const uploadedPhoto = object({ display: blobId, thumb: blobId, w: integer, h: integer });
+
+export const parseGalleryBlob = (body: unknown) => parse(object<{ data: string }>({ data: jpegBase64 }), body);
+
+export const parseGalleryAdd = (body: unknown) =>
+  parse(
+    object<AddPhotosInput>(
+      { photos: arrayOf(uploadedPhoto, MAX_PHOTOS_PER_ADD) },
+      { album: albumId, newAlbum: object({ title: string(MAX_TEXT), date }, { game }), comment },
+    ),
+    body,
+  );
+
+export const parseGalleryEdit = (body: unknown) =>
+  parse(
+    object<EditAlbumInput>(
+      {
+        album: albumId,
+        title: string(MAX_TEXT),
+        date,
+        game: nullableGame,
+        order: arrayOf(photoId, MAX_ALBUM_PHOTOS),
+        remove: arrayOf(photoId, MAX_ALBUM_PHOTOS),
+      },
+      { cover: photoId, comment },
+    ),
+    body,
+  );
+
+export const parseGalleryDelete = (body: unknown) => parse(object<DeleteAlbumInput>({ album: albumId }, { comment }), body);

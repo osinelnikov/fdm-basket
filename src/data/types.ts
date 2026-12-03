@@ -77,6 +77,35 @@ export interface Match {
   video?: string;
   /** Game statistics PDF, as a path under /public: `/stats/<game>.pdf`; only for a game with a result. */
   stats?: string;
+  /** Id of the gallery album with photos of the game; only for a game with a result, one game per album. */
+  album?: string;
+}
+
+/** One photo of a gallery album, published as /photos/<album>/<id>.jpg and /photos/<album>/<id>.thumb.jpg. */
+export interface GalleryPhoto {
+  /** Ten lowercase hex digits, never reused. */
+  id: string;
+  /** Width and height of the display file in pixels, so the page can reserve its space before it loads. */
+  w: number;
+  h: number;
+}
+
+export interface Album {
+  /** YYYY-MM-DD-<slug> from the date and title the album was created with; it never changes afterwards. */
+  id: string;
+  /** Shown as typed, in every language of the site. */
+  title: string;
+  /** Day the photos were taken, YYYY-MM-DD. */
+  date: string;
+  /** Id of the cover photo; present exactly when the album has photos. */
+  cover?: string;
+  /** In display order. */
+  photos: GalleryPhoto[];
+}
+
+/** The photo gallery: src/data/gallery.json. */
+export interface Gallery {
+  albums: Album[];
 }
 
 export interface MonthTheme {

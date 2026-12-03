@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { MONTH_THEMES, TEAMS, VENUES } from '../src/data/fixtures.ts';
 import { BOX_SCORES, MATCHES, STANDINGS, STATS_PATHS } from './fixtures/data.ts';
-import type { Match, Standings, TeamId, VenueId } from '../src/data/types.ts';
-import { validateBoxScore, validateMatches, validateStandings, type DataContext } from '../src/data/validate.ts';
+import type { Gallery, Match, Standings, TeamId, VenueId } from '../src/data/types.ts';
+import { validateBoxScore, validateGallery, validateMatches, validateStandings, type DataContext } from '../src/data/validate.ts';
 
 const ctx: DataContext = {
   today: '2026-11-12',
@@ -74,6 +74,11 @@ describe('validateMatches', () => {
   it('rejects a video or statistics without a result', () => {
     expect(validateMatches(matchesWith(317, (m) => { m.video = 'https://youtu.be/abc'; }), ctx)).toContainEqual(expect.stringContaining('game 317: has a video but no result'));
     expect(validateMatches(matchesWith(317, (m) => { m.stats = '/stats/317.pdf'; }), ctx)).toContainEqual(expect.stringContaining('game 317: has statistics but no result'));
+  });
+
+  it('rejects an album without a result, also on a postponed game', () => {
+    expect(validateMatches(matchesWith(321, (m) => { m.album = '2026-11-16-la-perla'; }), ctx)).toContainEqual(expect.stringContaining('game 321: has an album but no result'));
+    expect(validateMatches(matchesWith(317, (m) => { m.album = '2026-11-11-cefa'; }), ctx)).toContainEqual(expect.stringContaining('game 317: a postponed game has no result, video, statistics or album'));
   });
 
   it('accepts only https YouTube video links', () => {
@@ -181,5 +186,76 @@ describe('validateBoxScore', () => {
 
   it('rejects a box score without a match', () => {
     expect(validateBoxScore(box(), undefined)).toContainEqual(expect.stringContaining('box score 310: no match with game number 310'));
+  });
+});
+
+describe('validateGallery', () => {
+  const DERBY = '2026-10-21-perignano';
+  const files = (album: string, ...photos: string[]) => photos.flatMap((p) => [`/photos/${album}/${p}.jpg`, `/photos/${album}/${p}.thumb.jpg`]);
+  const gallery = (): Gallery => ({
+    albums: [
+      { id: DERBY, title: 'FDM B – Perignano', date: '2026-10-21', cover: 'bbbbbbbbbb', photos: [{ id: 'aaaaaaaaaa', w: 1600, h: 1067 }, { id: 'bbbbbbbbbb', w: 1067, h: 1600 }] },
+      { id: '2026-11-01-training', title: 'Training', date: '2026-11-01', photos: [] },
+    ],
+  });
+  const linked = matchesWith(306, (m) => { m.album = DERBY; });
+  const valid = { matches: linked, files: files(DERBY, 'aaaaaaaaaa', 'bbbbbbbbbb') };
+  const check = (change: (g: Gallery) => void, context = valid) => {
+    const g = gallery();
+    change(g);
+    return validateGallery(g, context);
+  };
+
+  it('accepts albums with their files and a linked game, and an empty gallery', () => {
+    expect(validateGallery(gallery(), valid)).toEqual([]);
+    expect(validateGallery({ albums: [] }, { matches: MATCHES, files: [] })).toEqual([]);
+  });
+
+  it('rejects ids that are not YYYY-MM-DD-slug and ten hex digits, and ids used twice', () => {
+    expect(check((g) => { g.albums[1].id = '../etc'; })).toContainEqual(expect.stringContaining('album ../etc: id must be YYYY-MM-DD-slug'));
+    expect(check((g) => { g.albums[1].id = '2026-11-01-Training'; })).toContainEqual(expect.stringContaining('id must be YYYY-MM-DD-slug'));
+    expect(check((g) => { g.albums[1].id = '2026-11-01-a--b'; })).toContainEqual(expect.stringContaining('id must be YYYY-MM-DD-slug'));
+    expect(check((g) => { g.albums[1].id = `2026-11-01-${'a'.repeat(41)}`; })).toContainEqual(expect.stringContaining('id must be YYYY-MM-DD-slug'));
+    expect(check((g) => { g.albums[1].id = DERBY; })).toContainEqual(`album ${DERBY}: id is used more than once`);
+    expect(check((g) => { g.albums[0].photos[1].id = 'aaaaaaaaaa'; g.albums[0].cover = 'aaaaaaaaaa'; }, { ...valid, files: files(DERBY, 'aaaaaaaaaa') }))
+      .toEqual([`album ${DERBY}: photo aaaaaaaaaa: id is used more than once`]);
+    expect(check((g) => { g.albums[0].photos[0].id = 'AAAAAAAAAA'; })).toContainEqual(expect.stringContaining('photo AAAAAAAAAA: id must be ten lowercase hex digits'));
+  });
+
+  it('rejects an empty, padded or overlong title, control characters and an impossible date', () => {
+    expect(check((g) => { g.albums[1].title = '  '; })).toContainEqual(expect.stringContaining('title must be non-empty text'));
+    expect(check((g) => { g.albums[1].title = ' Training'; })).toContainEqual(expect.stringContaining('title must be non-empty text'));
+    expect(check((g) => { g.albums[1].title = 'x'.repeat(101); })).toContainEqual(expect.stringContaining('title is longer than 100 characters'));
+    expect(check((g) => { g.albums[1].title = 'a\nb'; })).toContainEqual(expect.stringContaining('title contains control characters'));
+    expect(check((g) => { g.albums[1].date = '2026-02-30'; })).toContainEqual(expect.stringContaining('date "2026-02-30" is not a date'));
+  });
+
+  it('rejects a photo size outside 1 to 1600 pixels', () => {
+    expect(check((g) => { g.albums[0].photos[0].w = 1601; })).toContainEqual(expect.stringContaining('photo aaaaaaaaaa: size 1601×1067'));
+    expect(check((g) => { g.albums[0].photos[0].h = 0; })).toContainEqual(expect.stringContaining('photo aaaaaaaaaa: size 1600×0'));
+    expect(check((g) => { g.albums[0].photos[0].w = 10.5; })).toContainEqual(expect.stringContaining('must be whole pixels'));
+  });
+
+  it('requires a cover among the photos exactly when the album has photos', () => {
+    expect(check((g) => { delete g.albums[0].cover; })).toContainEqual(`album ${DERBY}: cover must be one of its photos`);
+    expect(check((g) => { g.albums[0].cover = 'cccccccccc'; })).toContainEqual(`album ${DERBY}: cover must be one of its photos`);
+    expect(check((g) => { g.albums[1].cover = 'aaaaaaaaaa'; })).toContainEqual('album 2026-11-01-training: an album without photos has no cover');
+  });
+
+  it('requires both files of every photo and no other file under /photos', () => {
+    const missing = { ...valid, files: valid.files.filter((f) => !f.endsWith('bbbbbbbbbb.thumb.jpg')) };
+    expect(validateGallery(gallery(), missing)).toEqual([`/photos/${DERBY}/bbbbbbbbbb.thumb.jpg: file is missing`]);
+    const orphans = { ...valid, files: [...valid.files, `/photos/${DERBY}/cccccccccc.jpg`, '/photos/2026-09-01-old/dddddddddd.jpg'] };
+    expect(validateGallery(gallery(), orphans)).toEqual([
+      `/photos/${DERBY}/cccccccccc.jpg: file belongs to no photo of the gallery`,
+      '/photos/2026-09-01-old/dddddddddd.jpg: file belongs to no photo of the gallery',
+    ]);
+  });
+
+  it('rejects a game linked to a missing album and an album linked to two games', () => {
+    const unknown = { ...valid, matches: matchesWith(306, (m) => { m.album = '2026-10-21-nowhere'; }) };
+    expect(validateGallery(gallery(), unknown)).toEqual(['game 306: album "2026-10-21-nowhere" does not exist']);
+    const twice = { ...valid, matches: matchesWith(306, (m, all) => { m.album = DERBY; all.find((x) => x.game === 309)!.album = DERBY; }) };
+    expect(validateGallery(gallery(), twice)).toEqual([`album ${DERBY}: linked to games 306 and 309, at most one is allowed`]);
   });
 });
