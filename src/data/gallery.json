@@ -1,3 +1,7 @@
 {
-  "albums": []
+  "albums": [
+    {"id":"2026-12-02-fdm-b-fdm-a","title":"FDM-B FDM-A","date":"2026-12-02","cover":"9dbe50e430","photos":[
+      {"id":"9dbe50e430","w":1600,"h":955}
+    ]}
+  ]
 }
