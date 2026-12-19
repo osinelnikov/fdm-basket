@@ -1,14 +1,14 @@
 {
-  "source": "CU 10 · 11/12/2026",
-  "date": "2026-12-11",
+  "source": "CU 11 · 18/12/2026",
+  "date": "2026-12-18",
   "rows": [
+    {"team":"FDM A","played":9,"won":8,"lost":1,"pointsFor":545,"pointsAgainst":395,"points":16},
     {"team":"Pisces Lucca","played":9,"won":8,"lost":1,"pointsFor":571,"pointsAgainst":463,"points":16},
-    {"team":"FDM A","played":8,"won":7,"lost":1,"pointsFor":483,"pointsAgainst":355,"points":14},
+    {"team":"CEFA Castelnuovo","played":8,"won":6,"lost":2,"pointsFor":456,"pointsAgainst":359,"points":12},
     {"team":"San Miniato","played":9,"won":6,"lost":3,"pointsFor":532,"pointsAgainst":431,"points":12},
-    {"team":"CEFA Castelnuovo","played":7,"won":5,"lost":2,"pointsFor":379,"pointsAgainst":320,"points":10},
     {"team":"La Perla","played":9,"won":4,"lost":5,"pointsFor":481,"pointsAgainst":429,"points":8},
-    {"team":"Perignano","played":8,"won":2,"lost":6,"pointsFor":412,"pointsAgainst":521,"points":4},
+    {"team":"Perignano","played":9,"won":2,"lost":7,"pointsFor":452,"pointsAgainst":583,"points":4},
     {"team":"Valdera","played":8,"won":1,"lost":7,"pointsFor":332,"pointsAgainst":438,"points":2},
-    {"team":"FDM B","played":8,"won":0,"lost":8,"pointsFor":318,"pointsAgainst":551,"points":0}
+    {"team":"FDM B","played":9,"won":0,"lost":9,"pointsFor":357,"pointsAgainst":628,"points":0}
   ]
 }
