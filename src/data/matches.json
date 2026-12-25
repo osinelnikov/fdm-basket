@@ -15,7 +15,7 @@
   {"game":405,"date":"2026-12-11","time":"21:30","home":"Perignano","away":"FDM B","venue":"perignano","sides":["b"],"result":{"home":61,"away":48,"periods":[[17,6],[7,18],[15,13],[22,11]]}},
   {"game":411,"date":"2026-12-16","time":"21:00","home":"FDM B","away":"CEFA Castelnuovo","venue":"fdm","sides":["b"],"result":{"home":39,"away":77,"periods":[[16,25],[2,16],[9,17],[12,19]]}},
   {"game":410,"date":"2026-12-18","time":"21:30","home":"Perignano","away":"FDM A","venue":"perignano","sides":["a"],"result":{"home":40,"away":62}},
-  {"game":317,"date":"2026-12-23","time":"21:15","home":"FDM A","away":"CEFA Castelnuovo","venue":"fdm","sides":["a"],"revision":1,"result":{"home":57,"away":68,"periods":[[16,14],[13,20],[5,21],[23,13]]}},
+  {"game":317,"date":"2026-12-23","time":"21:15","home":"FDM A","away":"CEFA Castelnuovo","venue":"fdm","sides":["a"],"revision":1,"result":{"home":57,"away":68,"periods":[[16,14],[13,20],[5,21],[23,13]]},"video":"https://youtu.be/oI6Z84axJCE"},
   {"game":319,"date":"2027-01-07","time":"21:30","home":"Valdera","away":"FDM B","venue":"valdera","sides":["b"],"revision":1},
   {"game":413,"date":"2027-01-12","time":"21:45","home":"San Miniato","away":"FDM B","venue":"sanminiato","sides":["b"]},
   {"game":412,"date":"2027-01-13","time":"21:00","home":"FDM A","away":"Pisces Lucca","venue":"fdm","sides":["a"]},
